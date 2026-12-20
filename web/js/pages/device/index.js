@@ -91,6 +91,7 @@ export async function renderDeviceDetail(view, renderContext = {}) {
   }
 
   const context = createDeviceContext(device, params, tasks, response.thresholds, response.profile);
+  context.remoteAccess = response.remote_access || null;
   context.cwmpRequests = cwmpRequests;
   context.parameterAttributes = parameterAttributes;
   context.rpcMethods = rpcMethods;

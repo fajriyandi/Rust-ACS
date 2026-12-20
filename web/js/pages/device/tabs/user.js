@@ -40,7 +40,91 @@ const KNOWN_USERS = [
   [t('Pass Biasa (Nokia/Std)'), 'InternetGatewayDevice.User.2.Password'],
 ];
 
-export function renderUserTab({ device, params, pmap, editCell, webIp }) {
+function renderRemoteAccessPanel(device, remoteAccess) {
+  const info = remoteAccess || {};
+  const mode = info.mode || 'unsupported';
+  const canToggle = Boolean(info.can_toggle);
+  const enabled = info.enabled;
+  const isTendaDefault = mode === 'tenda_default';
+  const statusLabel = isTendaDefault
+    ? t('Aktif default')
+    : enabled === true
+      ? t('Aktif')
+      : enabled === false
+        ? t('Nonaktif')
+        : t('Belum diketahui');
+  const statusClass = isTendaDefault || enabled === true
+    ? 'tag-on'
+    : enabled === false
+      ? 'tag-warn'
+      : 'tag-info';
+  const note = info.note ? String(info.note) : '';
+  const parameters = Array.isArray(info.parameters) ? info.parameters : [];
+
+  return `
+    <div class="subpanel">
+      <div class="row-between gap-bottom">
+        <div>
+          <h4>${t('Remote access via WAN')}</h4>
+          <p class="field-hint">${t('Akses web GUI modem dari sisi WAN.')}</p>
+        </div>
+        <span class="tag ${statusClass}">${esc(statusLabel)}</span>
+      </div>
+      ${note ? `<p class="field-hint mb-10">${esc(note)}</p>` : ''}
+      <div class="row-wrap gap-bottom">
+        ${canToggle ? `
+          <button
+            type="button"
+            class="btn btn-sm"
+            data-action="set-wan-access"
+            data-id="${esc(device.id)}"
+            data-enable="true"
+            ${enabled === true ? 'disabled' : ''}>
+            ${icon('globe', 'icon-sm')} ${t('Aktifkan Remote WAN')}
+          </button>
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm"
+            data-action="set-wan-access"
+            data-id="${esc(device.id)}"
+            data-enable="false"
+            ${enabled === false ? 'disabled' : ''}>
+            ${icon('power', 'icon-sm')} ${t('Nonaktifkan Remote WAN')}
+          </button>` : ''}
+        ${mode !== 'unsupported' ? `
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm"
+            data-action="refresh-wan-access"
+            data-id="${esc(device.id)}">
+            ${icon('refresh', 'icon-sm')} ${t('Refresh status remote access')}
+          </button>` : ''}
+      </div>
+      ${parameters.length > 0 ? `
+        <details class="remote-access-details">
+          <summary>${t('Parameter remote access terdeteksi ({count})', { count: parameters.length })}</summary>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>${t('Parameter Path')}</th>
+                  <th>${t('Nilai')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${parameters.slice(0, 40).map((param) => `
+                  <tr>
+                    <td class="mono muted fs-11">${esc(param.path || '')}</td>
+                    <td class="mono">${esc(param.value !== undefined && param.value !== '' ? param.value : '-')}</td>
+                  </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>
+        </details>` : ''}
+    </div>`;
+}
+
+export function renderUserTab({ device, params, pmap, editCell, webIp, remoteAccess }) {
   const seenPaths = new Set();
   const detected = [];
 
@@ -105,6 +189,8 @@ export function renderUserTab({ device, params, pmap, editCell, webIp }) {
         ${icon('save', 'icon-sm')} ${t('Terapkan ke ONT & Summon')}
       </button>
     </div>
+
+    ${renderRemoteAccessPanel(device, remoteAccess)}
 
     <h4 class="mb-10">${t('Parameter akun web GUI terdeteksi ({count})', { count: detected.length })}</h4>
     <div class="table-wrap">

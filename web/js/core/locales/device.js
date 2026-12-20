@@ -299,4 +299,11 @@ export const en = {
   '{count} gagal': '{count} failed',
   '{count} tag': '{count} tags',
   '{ssidCount} SSID aktif · {clientCount} client': '{ssidCount} active SSIDs · {clientCount} clients',
+  'Remote access via WAN': 'Remote access via WAN',
+  'Akses web GUI modem dari sisi WAN.': 'ONT web GUI access from the WAN side.',
+  'Aktif default': 'Enabled by default',
+  'Aktifkan Remote WAN': 'Enable WAN Remote',
+  'Nonaktifkan Remote WAN': 'Disable WAN Remote',
+  'Refresh status remote access': 'Refresh remote access status',
+  'Parameter remote access terdeteksi ({count})': 'Detected remote access parameters ({count})',
 };

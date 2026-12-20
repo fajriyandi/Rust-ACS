@@ -140,4 +140,20 @@ export const en = {
   "{count} fault dibersihkan": "{count} faults cleared",
   "{count} perangkat ONT dihapus": "{count} ONT devices deleted",
   "{message} (total perangkat di DB: {total})": "{message} (total devices in DB: {total})",
+  "Yakin mengaktifkan remote access web GUI via WAN pada ONT ini?\n\nGunakan password admin yang kuat.":
+    "Enable ONT web GUI remote access via WAN on this ONT?\n\nUse a strong admin password.",
+  "Yakin menonaktifkan remote access web GUI via WAN pada ONT ini?":
+    "Disable ONT web GUI remote access via WAN on this ONT?",
+  "Remote access via WAN diantrekan": "Remote access via WAN queued",
+  "Gagal mengubah remote access via WAN": "Failed to change remote access via WAN",
+  "Refresh parameter remote access diantrekan: {summon}": "Remote access parameter refresh queued: {summon}",
+  "Refresh remote access gagal": "Remote access refresh failed",
+  "Aktifkan status fitur massal terlebih dahulu": "Enable the bulk feature status first",
+  "Mengantrekan task remote access WAN ke ONT target...": "Queueing WAN remote access task to target ONTs...",
+  "Task remote access WAN diantrekan": "WAN remote access task queued",
+  "Gagal menjalankan remote access WAN massal": "Failed to run bulk WAN remote access",
+  "Yakin AKTIFKAN remote access web GUI via WAN secara massal?\n\nTarget: {target}\nAksi: {action}\nAuto summon: {summon}\n\nMembuka web GUI modem ke WAN berisiko. Lanjutkan?":
+    "ENABLE ONT web GUI remote access via WAN in bulk?\n\nTarget: {target}\nAction: {action}\nAuto summon: {summon}\n\nExposing the modem web GUI to WAN is risky. Continue?",
+  "Yakin NONAKTIFKAN remote access web GUI via WAN secara massal?\n\nTarget: {target}\nAksi: {action}\nAuto summon: {summon}":
+    "DISABLE ONT web GUI remote access via WAN in bulk?\n\nTarget: {target}\nAction: {action}\nAuto summon: {summon}",
 };

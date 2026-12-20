@@ -9,6 +9,7 @@ import { renderBrandingSection } from './sections/branding.js';
 import { renderSecurityAuthSection } from './sections/security-auth.js';
 import { renderBulkAcsSection } from './sections/bulk-acs.js';
 import { renderBulkAccountSection } from './sections/bulk-account.js';
+import { renderBulkRemoteAccessSection } from './sections/remote-access.js';
 import { renderUsersSection } from './sections/users.js';
 import { renderVendorProfilesSection } from './sections/vendor-profiles.js';
 
@@ -104,6 +105,7 @@ export async function renderSettings(view, context = {}) {
           ${renderTabPanel('massal', activeTab, `
             ${renderBulkAcsSection(settings, profiles)}
             ${renderBulkAccountSection(settings, profiles)}
+            ${renderBulkRemoteAccessSection(settings, profiles)}
           `)}
           ${renderTabPanel('vendor', activeTab, renderVendorProfilesSection(profiles))}
         </div>

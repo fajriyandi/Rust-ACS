@@ -75,6 +75,16 @@ export const en = {
     'ONU is in Connection Request cooldown (HTTP 401 without WWW-Authenticate) — wait 30–60 seconds and try again',
   'ONU menolak auth Summon (HTTP 401) — isi Connection Request Username/Password asli ONT di Tab INFO (tanpa \'Push ke Modem\' jika pakai password bawaan ONT)':
     'ONU rejected Summon auth (HTTP 401) — fill in the ONT\'s original Connection Request Username/Password in the INFO tab (without \'Push to Modem\' if using the ONT default password)',
+  'Fitur Remote Access via WAN Massal masih Nonaktif. Aktifkan & simpan dulu di form.':
+    'Bulk WAN Remote Access feature is still disabled. Enable and save it in the form first.',
+  'Vendor ini belum memiliki path remote access WAN yang bisa di-refresh.':
+    'This vendor has no remote WAN access path that can be refreshed.',
+  'Remote access via WAN belum didukung untuk vendor ini.':
+    'Remote access via WAN is not supported for this vendor yet.',
+  'Tenda/TDTC: remote access via WAN aktif secara default; ubah kredensial WAN Remote User.':
+    'Tenda/TDTC: remote access via WAN is enabled by default; change the WAN Remote User credentials.',
+  'Tenda/TDTC: akses remote WAN default aktif dan tidak memiliki flag enable/disable TR-069.':
+    'Tenda/TDTC: WAN remote access is enabled by default and has no TR-069 enable/disable flag.',
 };
 
 export const patterns = [
@@ -84,6 +94,8 @@ export const patterns = [
     'Queued Regular User change to $1 ONTs ($2 summons running in background)'],
   [/^Berhasil antrekan ganti WAN Remote User ke (\d+) ONT \((\d+) Summon berjalan di background\)$/,
     'Queued WAN Remote User change to $1 ONTs ($2 summons running in background)'],
+  [/^Berhasil antrekan (aktivasi|penonaktifan) remote access WAN ke (\d+) ONT \((\d+) sudah sesuai, (\d+) dilewati, (\d+) gagal antre, (\d+) Summon berjalan di background\)$/,
+    'Queued WAN remote access $1 to $2 ONTs ($3 already matching, $4 skipped, $5 failed to queue, $6 summons running in background)'],
   [/^Interval (\d+) detik diantrekan ke (\d+) ONT \((\d+) Summon di background\)$/,
     'Interval of $1 seconds queued to $2 ONTs ($3 summons in background)'],
   [/^URL TR-069 \((.*)\) diantrekan ke (\d+) ONT \((\d+) Summon di background\)$/,

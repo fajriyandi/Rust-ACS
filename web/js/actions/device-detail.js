@@ -721,6 +721,39 @@ export const deviceDetailActions = {
     }
   },
 
+  'set-wan-access': async (el) => {
+    const id = el.dataset.id;
+    const enable = el.dataset.enable === 'true';
+    const confirmed = confirm(enable
+      ? t('Yakin mengaktifkan remote access web GUI via WAN pada ONT ini?\n\nGunakan password admin yang kuat.')
+      : t('Yakin menonaktifkan remote access web GUI via WAN pada ONT ini?'));
+    if (!confirmed) return;
+
+    const result = await api(`/api/devices/${encodeURIComponent(id)}/wan-access`, {
+      method: 'POST',
+      body: JSON.stringify({ enable, summon: true }),
+    });
+    if (result.ok) {
+      toast(result.message || t('Remote access via WAN diantrekan'));
+      refreshIfDetail(3500);
+    } else {
+      toast(result.error || t('Gagal mengubah remote access via WAN'), 'error');
+    }
+  },
+
+  'refresh-wan-access': async (el) => {
+    const id = el.dataset.id;
+    const result = await api(`/api/devices/${encodeURIComponent(id)}/wan-access/refresh`, {
+      method: 'POST',
+    });
+    if (result.ok) {
+      toast(t('Refresh parameter remote access diantrekan: {summon}', { summon: result.summon || 'OK' }));
+      refreshIfDetail(3500);
+    } else {
+      toast(result.error || t('Refresh remote access gagal'), 'error');
+    }
+  },
+
   'run-ping': async (el) => {
     const id = el.dataset.id;
     const host = ($('#pg_host').value || '8.8.8.8').trim();

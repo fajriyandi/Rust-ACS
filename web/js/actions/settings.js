@@ -125,6 +125,9 @@ export async function saveSettings() {
     bulk_wan_user_target: fieldValue('#s_wu_target', 'online'),
     bulk_wan_user_user: fieldValue('#s_wu_user', ''),
     bulk_wan_user_pass: fieldValue('#s_wu_pass', ''),
+    bulk_wan_access_enabled: fieldValue('#s_wa_enabled', 'false'),
+    bulk_wan_access_action: fieldValue('#s_wa_action', 'enable'),
+    bulk_wan_access_target: fieldValue('#s_wa_target', 'online'),
     bulk_acs_url_enabled: fieldValue('#s_acs_enabled', 'false'),
     bulk_acs_url_auto: isChecked('#s_acs_auto') ? 'true' : 'false',
     bulk_acs_url_target: fieldValue('#s_acs_target', 'online'),
@@ -578,6 +581,67 @@ export const settingsActions = {
       const message = result.error || t('Gagal menjalankan ganti User Biasa massal');
       toast(message, 'error');
       setBulkResult('#bulkRuResult', message, 'error');
+    }
+  },
+
+  'toggle-bulk-wa-state': (el) => {
+    const enabled = el.value === 'true';
+    setBulkButtonState({
+      enabled,
+      buttonSelector: '#btnRunBulkWa',
+      tagSelector: '#waStatusTag',
+    });
+  },
+
+  'run-bulk-wa': async () => {
+    if ($('#s_wa_enabled')?.value !== 'true') {
+      toast(t('Aktifkan status fitur massal terlebih dahulu'));
+      return;
+    }
+
+    const action = $('#s_wa_action')?.value === 'disable' ? 'disable' : 'enable';
+    const enable = action === 'enable';
+    const target = $('#s_wa_target')?.value || 'online';
+    const summon = Boolean($('#s_wa_summon')?.checked);
+    const targetLabel = $('#s_wa_target')?.selectedOptions?.[0]?.textContent || target;
+    const actionLabel = enable
+      ? t('Aktifkan HTTP/HTTPS dari WAN')
+      : t('Nonaktifkan HTTP/HTTPS dari WAN');
+
+    const confirmed = confirm(enable
+      ? t('Yakin AKTIFKAN remote access web GUI via WAN secara massal?\n\nTarget: {target}\nAksi: {action}\nAuto summon: {summon}\n\nMembuka web GUI modem ke WAN berisiko. Lanjutkan?', {
+          target: targetLabel,
+          action: actionLabel,
+          summon: summon ? t('Ya') : t('Tidak'),
+        })
+      : t('Yakin NONAKTIFKAN remote access web GUI via WAN secara massal?\n\nTarget: {target}\nAksi: {action}\nAuto summon: {summon}', {
+          target: targetLabel,
+          action: actionLabel,
+          summon: summon ? t('Ya') : t('Tidak'),
+        }));
+    if (!confirmed) return;
+
+    await saveSettings();
+    setBulkResult('#bulkWaResult', t('Mengantrekan task remote access WAN ke ONT target...'));
+
+    const result = await api('/api/devices/bulk-wan-access', {
+      method: 'POST',
+      body: JSON.stringify({ enable, target, summon }),
+    });
+
+    if (result.ok) {
+      toast(result.message || t('Task remote access WAN diantrekan'));
+      setBulkResult(
+        '#bulkWaResult',
+        t('{message} (total perangkat di DB: {total})', {
+          message: result.message || t('Task remote access WAN diantrekan'),
+          total: result.total_devices ?? '-',
+        })
+      );
+    } else {
+      const message = result.error || t('Gagal menjalankan remote access WAN massal');
+      toast(message, 'error');
+      setBulkResult('#bulkWaResult', message, 'error');
     }
   },
 

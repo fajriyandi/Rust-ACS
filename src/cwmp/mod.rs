@@ -1,7 +1,12 @@
 pub mod files;
 pub mod paths;
 pub mod provision;
+pub mod remote_access;
 pub mod xml;
+
+pub use remote_access::{
+    inspect_wan_remote_access, plan_wan_remote_access, wan_remote_access_refresh_paths,
+};
 
 use crate::db::{Db, DeviceRecord};
 use crate::vendor::VendorEngine;

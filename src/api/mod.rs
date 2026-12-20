@@ -235,6 +235,7 @@ pub fn admin_router(state: ApiState) -> Router {
         .route("/api/devices/bulk-superuser", post(bulk_set_superuser))
         .route("/api/devices/bulk-user", post(bulk_set_regular_user))
         .route("/api/devices/bulk-wan-user", post(bulk_set_wan_user))
+        .route("/api/devices/bulk-wan-access", post(bulk_set_wan_access))
         .route("/api/devices/bulk-inform-interval", post(bulk_set_inform_interval))
         .route("/api/devices/bulk-acs-url", post(bulk_set_acs_url))
         .route("/api/devices/{id}", get(get_device_detail).delete(delete_device_api))
@@ -260,6 +261,8 @@ pub fn admin_router(state: ApiState) -> Router {
         .route("/api/devices/{id}/add-port-mapping", post(add_port_mapping))
         .route("/api/devices/{id}/update-port-mapping", post(update_port_mapping))
         .route("/api/devices/{id}/cr-creds", post(save_device_cr_creds))
+        .route("/api/devices/{id}/wan-access", post(set_wan_access))
+        .route("/api/devices/{id}/wan-access/refresh", post(refresh_wan_access))
         .route("/api/acs/presets", get(acs_list_presets).post(acs_save_preset))
         .route("/api/acs/presets/{id}", delete(acs_delete_preset))
         .route("/api/acs/provisions", get(acs_list_provisions).post(acs_save_provision))
@@ -720,6 +723,12 @@ async fn get_device_detail(
             return Ok(None);
         };
         let params = db.get_device_params_list(&device_id).unwrap_or_default();
+        let param_map: HashMap<String, String> = params
+            .iter()
+            .map(|p| (p.path.clone(), p.value.clone()))
+            .collect();
+        let remote_access =
+            cwmp::inspect_wan_remote_access(&dev.vendor_profile, &dev.model_name, &param_map);
         let tasks = db.list_tasks(Some(&device_id)).unwrap_or_default();
         let thresholds = db.get_rx_thresholds().unwrap_or_default();
         let profile = vendor.profile_for_device(&dev.oui, &dev.manufacturer, &dev.model_name);
@@ -746,7 +755,8 @@ async fn get_device_detail(
             "parameter_attributes": parameter_attributes,
             "rpc_methods": rpc_methods,
             "inform_event_history": inform_event_history,
-            "cwmp_requests": cwmp_requests
+            "cwmp_requests": cwmp_requests,
+            "remote_access": remote_access
         })))
     })
     .await;
@@ -1241,6 +1251,302 @@ async fn bulk_set_wan_user(
 }
 
 #[derive(Deserialize)]
+struct WanAccessReq {
+    enable: bool,
+    #[serde(default = "default_true")]
+    summon: bool,
+}
+
+async fn set_wan_access(
+    State(st): State<ApiState>,
+    Path(id): Path<String>,
+    Json(req): Json<WanAccessReq>,
+) -> impl IntoResponse {
+    let Some(dev) = st.db.get_device(&id).ok().flatten() else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": "Device not found" })),
+        );
+    };
+    let pmap = st.db.get_device_params_map(&id).unwrap_or_default();
+    let plan = cwmp::plan_wan_remote_access(
+        &dev.vendor_profile,
+        &dev.model_name,
+        &pmap,
+        req.enable,
+    );
+    if !plan.supported {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": plan.message })),
+        );
+    }
+
+    let mut task_id: Option<String> = None;
+    if let Some(obj) = plan.add_object.as_ref() {
+        match st.db.enqueue_task(&id, "add_object", obj) {
+            Ok(tid) => task_id = Some(tid),
+            Err(e) => return queue_full_response(e),
+        }
+    }
+    if !plan.updates.is_empty() {
+        let updates = normalize_remote_access_updates(plan.updates.clone(), &pmap);
+        let payload = serde_json::json!({
+            "params": updates,
+            "refresh_paths": plan.refresh_paths.clone(),
+        });
+        match st.db.enqueue_task(&id, "set_params", &payload) {
+            Ok(tid) => task_id = Some(tid),
+            Err(e) => return queue_full_response(e),
+        }
+    }
+    if task_id.is_none() {
+        for path in &plan.refresh_paths {
+            if let Ok(tid) = st.db.enqueue_task(
+                &id,
+                "get_params",
+                &serde_json::json!({ "paths": [path] }),
+            ) {
+                task_id = Some(tid);
+            }
+        }
+    }
+
+    let summon = if req.summon {
+        cwmp::summon_device(
+            &dev.connection_request_url,
+            &dev.connection_request_user,
+            &dev.connection_request_pass,
+        )
+        .await
+        .unwrap_or_else(|e| format!("Queued ({})", e))
+    } else {
+        "Queued".to_string()
+    };
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true,
+            "task_id": task_id,
+            "already_desired": plan.already_desired,
+            "message": plan.message,
+            "summon": summon
+        })),
+    )
+}
+
+async fn refresh_wan_access(
+    State(st): State<ApiState>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let Some(dev) = st.db.get_device(&id).ok().flatten() else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": "Device not found" })),
+        );
+    };
+    let pmap = st.db.get_device_params_map(&id).unwrap_or_default();
+    let paths = cwmp::wan_remote_access_refresh_paths(
+        &dev.vendor_profile,
+        &dev.model_name,
+        &pmap,
+    );
+    if paths.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "Vendor ini belum memiliki path remote access WAN yang bisa di-refresh."
+            })),
+        );
+    }
+    let mut last_tid = String::new();
+    for path in &paths {
+        if let Ok(tid) = st.db.enqueue_task(
+            &id,
+            "get_params",
+            &serde_json::json!({ "paths": [path] }),
+        ) {
+            last_tid = tid;
+        }
+    }
+    let summon = cwmp::summon_device(
+        &dev.connection_request_url,
+        &dev.connection_request_user,
+        &dev.connection_request_pass,
+    )
+    .await
+    .unwrap_or_else(|e| format!("Queued ({})", e));
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true,
+            "task_id": last_tid,
+            "paths": paths,
+            "summon": summon
+        })),
+    )
+}
+
+#[derive(Deserialize)]
+struct BulkWanAccessReq {
+    #[serde(default)]
+    enable: Option<bool>,
+    #[serde(default)]
+    target: String,
+    #[serde(default = "default_true")]
+    summon: bool,
+}
+
+async fn bulk_set_wan_access(
+    State(st): State<ApiState>,
+    Json(req): Json<BulkWanAccessReq>,
+) -> impl IntoResponse {
+    let settings = st.db.get_all_settings().unwrap_or_default();
+    let enabled = settings
+        .get("bulk_wan_access_enabled")
+        .map(|v| v == "true")
+        .unwrap_or(false);
+    if !enabled {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "Fitur Remote Access via WAN Massal masih Nonaktif. Aktifkan & simpan dulu di form."
+            })),
+        );
+    }
+
+    let enable = req.enable.unwrap_or_else(|| {
+        settings
+            .get("bulk_wan_access_action")
+            .map(|v| v.trim() != "disable")
+            .unwrap_or(true)
+    });
+    let target = if !req.target.trim().is_empty() {
+        req.target.trim().to_string()
+    } else {
+        settings
+            .get("bulk_wan_access_target")
+            .cloned()
+            .unwrap_or_else(|| "online".to_string())
+    };
+
+    let all_devs = st.db.list_devices(None).unwrap_or_default();
+    let mut queued = 0usize;
+    let mut already = 0usize;
+    let mut skipped = 0usize;
+    let mut failed = 0usize;
+    let mut to_summon: Vec<(String, String, String)> = Vec::new();
+
+    for d in &all_devs {
+        let is_online = crate::db::is_recent_rfc3339(&d.last_inform, 600);
+        let matched = match target.as_str() {
+            "all" => true,
+            "online" => is_online,
+            vendor => d.vendor_profile == vendor,
+        };
+        if !matched {
+            continue;
+        }
+
+        let pmap = st.db.get_device_params_map(&d.id).unwrap_or_default();
+        let plan = cwmp::plan_wan_remote_access(
+            &d.vendor_profile,
+            &d.model_name,
+            &pmap,
+            enable,
+        );
+        if !plan.supported {
+            skipped += 1;
+            continue;
+        }
+        if plan.updates.is_empty() && plan.add_object.is_none() {
+            if plan.already_desired {
+                already += 1;
+            } else {
+                skipped += 1;
+            }
+            continue;
+        }
+
+        let mut any_task = false;
+        if let Some(obj) = plan.add_object.as_ref() {
+            if st.db.enqueue_task(&d.id, "add_object", obj).is_ok() {
+                any_task = true;
+            }
+        }
+        if !plan.updates.is_empty() {
+            let updates = normalize_remote_access_updates(plan.updates.clone(), &pmap);
+            let payload = serde_json::json!({
+                "params": updates,
+                "refresh_paths": plan.refresh_paths.clone(),
+            });
+            if st.db.enqueue_task(&d.id, "set_params", &payload).is_ok() {
+                any_task = true;
+            }
+        }
+        if any_task {
+            queued += 1;
+            if req.summon && !d.connection_request_url.trim().is_empty() {
+                to_summon.push((
+                    d.connection_request_url.clone(),
+                    d.connection_request_user.clone(),
+                    d.connection_request_pass.clone(),
+                ));
+            }
+        } else {
+            failed += 1;
+        }
+    }
+
+    let summon_dispatched = to_summon.len();
+    if !to_summon.is_empty() {
+        tokio::spawn(async move {
+            let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
+            let mut handles = Vec::new();
+            for (url, u, p) in to_summon {
+                let permit = sem.clone().acquire_owned().await;
+                if let Ok(permit) = permit {
+                    handles.push(tokio::spawn(async move {
+                        let _p = permit;
+                        let _ = cwmp::summon_device(&url, &u, &p).await;
+                    }));
+                }
+            }
+            for h in handles {
+                let _ = h.await;
+            }
+        });
+    }
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true,
+            "queued": queued,
+            "already": already,
+            "skipped": skipped,
+            "failed": failed,
+            "summon_dispatched": summon_dispatched,
+            "total_devices": all_devs.len(),
+            "target": target,
+            "enable": enable,
+            "message": format!(
+                "Berhasil antrekan {} remote access WAN ke {} ONT ({} sudah sesuai, {} dilewati, {} gagal antre, {} Summon berjalan di background)",
+                if enable { "aktivasi" } else { "penonaktifan" },
+                queued,
+                already,
+                skipped,
+                failed,
+                summon_dispatched
+            )
+        })),
+    )
+}
+
+#[derive(Deserialize)]
 struct BulkInformReq {
     interval: u32,
     #[serde(default)]
@@ -1607,6 +1913,35 @@ fn normalize_param_value_for_type(
         return value.trim().to_string();
     }
     value.to_string()
+}
+
+fn normalize_remote_access_updates(
+    mut updates: Vec<serde_json::Value>,
+    current: &HashMap<String, String>,
+) -> Vec<serde_json::Value> {
+    for item in updates.iter_mut() {
+        let Some(name) = item.get("name").and_then(|v| v.as_str()).map(str::to_string) else {
+            continue;
+        };
+        let value = item
+            .get("value")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let param_type = item
+            .get("type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("xsd:string");
+        let normalized = normalize_param_value_for_type(
+            &value,
+            param_type,
+            current.get(&name).map(String::as_str),
+        );
+        if let Some(obj) = item.as_object_mut() {
+            obj.insert("value".to_string(), serde_json::Value::String(normalized));
+        }
+    }
+    updates
 }
 
 async fn set_device_params(

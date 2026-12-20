@@ -258,4 +258,12 @@ export const en = {
     'Change the panel logo (PNG/JPG/WebP), configure required login, and manage accounts in the Accounts & Roles tab.',
   'Kelola multi akun dan role (admin, operator, viewer) di tab Akun & Role.':
     'Manage multiple accounts and roles (admin, operator, viewer) in the Accounts & Roles tab.',
+  'Remote access modem via WAN': 'Modem remote access via WAN',
+  'Aktifkan/nonaktifkan akses web GUI modem dari WAN untuk ZTE (ServiceControl/AclServices) dan Huawei (HTTPWanEnable). Tenda/TDTC aktif default dan hanya diubah kredensialnya di panel akun.':
+    'Enable/disable modem web GUI access from WAN for ZTE (ServiceControl/AclServices) and Huawei (HTTPWanEnable). Tenda/TDTC is enabled by default and only its credentials are changed in the account panel.',
+  'Aksi remote access': 'Remote access action',
+  'Aktifkan HTTP/HTTPS dari WAN': 'Enable HTTP/HTTPS from WAN',
+  'Nonaktifkan HTTP/HTTPS dari WAN': 'Disable HTTP/HTTPS from WAN',
+  'Peringatan keamanan: membuka web GUI modem ke WAN berisiko. Gunakan password admin yang kuat dan nonaktifkan kembali jika tidak diperlukan.':
+    'Security warning: exposing the modem web GUI to WAN is risky. Use a strong admin password and disable it again when no longer needed.',
 };
