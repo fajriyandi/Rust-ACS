@@ -85,6 +85,10 @@ export const en = {
     'Tenda/TDTC: remote access via WAN is enabled by default; change the WAN Remote User credentials.',
   'Tenda/TDTC: akses remote WAN default aktif dan tidak memiliki flag enable/disable TR-069.':
     'Tenda/TDTC: WAN remote access is enabled by default and has no TR-069 enable/disable flag.',
+  'Parameter X_FH_Remoteweblogin belum terbaca di cache. Klik Refresh status remote access.':
+    'X_FH_Remoteweblogin parameter is not cached yet. Click Refresh remote access status.',
+  'Akses remote WAN FiberHome sudah aktif.': 'FiberHome WAN remote access is already enabled.',
+  'Akses remote WAN FiberHome sudah nonaktif.': 'FiberHome WAN remote access is already disabled.',
 };
 
 export const patterns = [

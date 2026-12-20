@@ -11,6 +11,9 @@
 //!   `InternetGatewayDevice.X_ZTE-COM_Security.AclServices.N.*`
 //! - Tenda/TDTC: enabled by default; only the WAN remote account credentials
 //!   are exposed (`X_TDTC_UserInterface.X_TDTC_WebUserInfo.WanUserName/Password`).
+//! - FiberHome: `InternetGatewayDevice.X_FH_Remoteweblogin.webloginenable`
+//!   is an unsigned integer bitmask. Bits `0x10` (HTTP) and `0x20` (HTTPS)
+//!   control remote web login, so `48` enables both and `0` disables them.
 
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -25,6 +28,11 @@ const ZTE_SC_REFRESH: &str =
     "InternetGatewayDevice.Firewall.X_ZTE-COM_ServiceControl.";
 const ZTE_ACL_PREFIX: &str = "InternetGatewayDevice.X_ZTE-COM_Security.AclServices.";
 const ZTE_ACL_REFRESH: &str = "InternetGatewayDevice.X_ZTE-COM_Security.";
+
+const FIBERHOME_WEBLOGIN_PATH: &str =
+    "InternetGatewayDevice.X_FH_Remoteweblogin.webloginenable";
+const FIBERHOME_WEBLOGIN_REFRESH: &str = "InternetGatewayDevice.X_FH_Remoteweblogin.";
+const FIBERHOME_WEBLOGIN_FLAGS: u32 = 48; // 0x30: HTTP (0x10) + HTTPS (0x20)
 
 #[derive(Debug, Clone, Default)]
 pub struct WanRemoteAccessPlan {
@@ -137,6 +145,48 @@ fn is_tenda(vendor_profile: &str, pmap: &HashMap<String, String>) -> bool {
         || pmap.keys().any(|key| {
             key.contains("X_TDTC_UserInterface") || key.contains("X_TDTC_WebUserInfo")
         })
+}
+
+fn is_fiberhome(vendor_profile: &str, pmap: &HashMap<String, String>) -> bool {
+    vendor_profile.eq_ignore_ascii_case("fiberhome")
+        || pmap.keys().any(|key| {
+            key.to_ascii_lowercase()
+                .starts_with("internetgatewaydevice.x_fh_remoteweblogin.")
+        })
+}
+
+fn fiberhome_weblogin_path(pmap: &HashMap<String, String>) -> String {
+    pmap.keys()
+        .find(|key| key.eq_ignore_ascii_case(FIBERHOME_WEBLOGIN_PATH))
+        .cloned()
+        .or_else(|| {
+            pmap.keys()
+                .find(|key| {
+                    key.to_ascii_lowercase()
+                        .starts_with("internetgatewaydevice.x_fh_remoteweblogin.")
+                        && key
+                            .to_ascii_lowercase()
+                            .ends_with(".webloginenable")
+                })
+                .cloned()
+        })
+        .unwrap_or_else(|| FIBERHOME_WEBLOGIN_PATH.to_string())
+}
+
+/// Parse FiberHome's remote web login bitmask. Accept boolean aliases too for
+/// firmware variants that expose the same leaf as a boolean.
+fn parse_fiberhome_weblogin(value: &str) -> Option<u32> {
+    let trimmed = value.trim();
+    if let Ok(n) = trimmed.parse::<u32>() {
+        return Some(n);
+    }
+    parse_boolish(trimmed).map(|enabled| {
+        if enabled {
+            FIBERHOME_WEBLOGIN_FLAGS
+        } else {
+            0
+        }
+    })
 }
 
 fn collect_parameters(pmap: &HashMap<String, String>, predicate: impl Fn(&str) -> bool) -> Vec<Value> {
@@ -267,6 +317,31 @@ pub fn inspect_wan_remote_access(
             "note": "Tenda/TDTC: akses remote via WAN aktif secara default. Ubah username/password WAN Remote User di panel login web GUI.",
             "parameters": [],
             "refresh_paths": ["InternetGatewayDevice.X_TDTC_UserInterface."],
+        });
+    }
+
+    if is_fiberhome(vendor_profile, pmap) {
+        let path = fiberhome_weblogin_path(pmap);
+        let raw = pmap.get(&path).map(String::as_str);
+        let enabled = raw
+            .and_then(parse_fiberhome_weblogin)
+            .map(|flags| (flags & FIBERHOME_WEBLOGIN_FLAGS) != 0);
+        let parameters = collect_parameters(pmap, |key| {
+            key.to_ascii_lowercase()
+                .starts_with("internetgatewaydevice.x_fh_remoteweblogin.")
+        });
+        return json!({
+            "supported": true,
+            "can_toggle": true,
+            "enabled": enabled,
+            "mode": "fiberhome_weblogin",
+            "note": if enabled.is_none() {
+                "Parameter X_FH_Remoteweblogin belum terbaca di cache. Klik Refresh status remote access."
+            } else {
+                ""
+            },
+            "parameters": parameters,
+            "refresh_paths": [FIBERHOME_WEBLOGIN_REFRESH],
         });
     }
 
@@ -686,6 +761,58 @@ fn plan_zte_acl(
     }
 }
 
+fn plan_fiberhome(
+    pmap: &HashMap<String, String>,
+    enable: bool,
+) -> WanRemoteAccessPlan {
+    let path = fiberhome_weblogin_path(pmap);
+    let current = pmap.get(&path).and_then(|v| parse_fiberhome_weblogin(v));
+    let active = current
+        .map(|flags| (flags & FIBERHOME_WEBLOGIN_FLAGS) != 0)
+        .unwrap_or(false);
+    if enable == active && pmap.contains_key(&path) {
+        return WanRemoteAccessPlan {
+            supported: true,
+            already_desired: true,
+            updates: Vec::new(),
+            add_object: None,
+            refresh_paths: vec![FIBERHOME_WEBLOGIN_REFRESH.to_string()],
+            message: format!(
+                "Akses remote WAN FiberHome sudah {}.",
+                if enable { "aktif" } else { "nonaktif" }
+            ),
+        };
+    }
+
+    let target = if enable {
+        (current.unwrap_or(0) | FIBERHOME_WEBLOGIN_FLAGS).to_string()
+    } else {
+        (current.unwrap_or(0) & !FIBERHOME_WEBLOGIN_FLAGS).to_string()
+    };
+    WanRemoteAccessPlan {
+        supported: true,
+        already_desired: false,
+        updates: vec![json!({
+            "name": path,
+            "value": target,
+            "type": "xsd:unsignedInt",
+        })],
+        add_object: None,
+        refresh_paths: vec![FIBERHOME_WEBLOGIN_REFRESH.to_string()],
+        message: if enable {
+            format!(
+                "Antrean pengaktifan remote web login FiberHome (webloginenable={}).",
+                target
+            )
+        } else {
+            format!(
+                "Antrean penonaktifan remote web login FiberHome (webloginenable={}).",
+                target
+            )
+        },
+    }
+}
+
 /// Build the TR-069 action plan to enable/disable remote web GUI access via WAN.
 pub fn plan_wan_remote_access(
     vendor_profile: &str,
@@ -707,6 +834,10 @@ pub fn plan_wan_remote_access(
         return plan_unsupported(
             "Tenda/TDTC: akses remote WAN default aktif dan tidak memiliki flag enable/disable TR-069.",
         );
+    }
+
+    if is_fiberhome(vendor_profile, pmap) {
+        return plan_fiberhome(pmap, enable);
     }
 
     let huawei_path = pmap
@@ -744,6 +875,9 @@ pub fn wan_remote_access_refresh_paths(
 ) -> Vec<String> {
     if is_tenda(vendor_profile, pmap) {
         return vec!["InternetGatewayDevice.X_TDTC_UserInterface.".to_string()];
+    }
+    if is_fiberhome(vendor_profile, pmap) {
+        return vec![FIBERHOME_WEBLOGIN_REFRESH.to_string()];
     }
     let huawei_path = pmap
         .keys()
@@ -938,6 +1072,69 @@ mod tests {
         assert_eq!(disable.updates[0]["name"].as_str().unwrap().split('.').nth(2), Some("AclServices"));
         assert_eq!(disable.updates[0]["value"], "false");
         assert!(!disable.updates[0]["name"].as_str().unwrap().ends_with("FilterTarget"));
+    }
+
+    #[test]
+    fn fiberhome_inspect_and_toggle_weblogin_bitmask() {
+        let pmap = map(&[
+            (
+                "InternetGatewayDevice.X_FH_Remoteweblogin.webloginenable",
+                "48",
+            ),
+        ]);
+        let state = inspect_wan_remote_access("fiberhome", "HG6243C", &pmap);
+        assert_eq!(state["mode"], "fiberhome_weblogin");
+        assert_eq!(state["supported"], true);
+        assert_eq!(state["can_toggle"], true);
+        assert_eq!(state["enabled"], true);
+        assert_eq!(state["refresh_paths"][0], FIBERHOME_WEBLOGIN_REFRESH);
+        assert_eq!(state["parameters"].as_array().unwrap().len(), 1);
+
+        let disable = plan_wan_remote_access("fiberhome", "HG6243C", &pmap, false);
+        assert!(disable.supported);
+        assert!(!disable.already_desired);
+        assert_eq!(disable.updates.len(), 1);
+        assert_eq!(
+            disable.updates[0]["name"],
+            "InternetGatewayDevice.X_FH_Remoteweblogin.webloginenable"
+        );
+        assert_eq!(disable.updates[0]["value"], "0");
+        assert_eq!(disable.updates[0]["type"], "xsd:unsignedInt");
+
+        let enable = plan_wan_remote_access("fiberhome", "HG6243C", &pmap, true);
+        assert!(enable.already_desired);
+        assert!(enable.updates.is_empty());
+    }
+
+    #[test]
+    fn fiberhome_enable_from_disabled_sets_web_flags() {
+        let pmap = map(&[
+            (
+                "InternetGatewayDevice.X_FH_Remoteweblogin.webloginenable",
+                "0",
+            ),
+        ]);
+        let state = inspect_wan_remote_access("fiberhome", "HG6243C", &pmap);
+        assert_eq!(state["enabled"], false);
+        let enable = plan_wan_remote_access("fiberhome", "HG6243C", &pmap, true);
+        assert!(enable.supported);
+        assert_eq!(enable.updates.len(), 1);
+        assert_eq!(enable.updates[0]["value"], "48");
+
+        let disable = plan_wan_remote_access("fiberhome", "HG6243C", &pmap, false);
+        assert!(disable.already_desired);
+    }
+
+    #[test]
+    fn fiberhome_detected_from_cached_path_without_profile() {
+        let pmap = map(&[(
+            "InternetGatewayDevice.X_FH_Remoteweblogin.webloginenable",
+            "48",
+        )]);
+        assert_eq!(
+            wan_remote_access_refresh_paths("unknown", "HG6243C", &pmap),
+            vec![FIBERHOME_WEBLOGIN_REFRESH.to_string()]
+        );
     }
 
     #[test]

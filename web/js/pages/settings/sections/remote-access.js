@@ -21,7 +21,7 @@ export function renderBulkRemoteAccessSection(settings, profiles) {
       <div class="panel-head">
         <div>
           <h2>${t('Remote access modem via WAN')}</h2>
-          <p>${t('Aktifkan/nonaktifkan akses web GUI modem dari WAN untuk ZTE (ServiceControl/AclServices) dan Huawei (HTTPWanEnable). Tenda/TDTC aktif default dan hanya diubah kredensialnya di panel akun.')}</p>
+          <p>${t('Aktifkan/nonaktifkan akses web GUI modem dari WAN untuk ZTE (ServiceControl/AclServices), Huawei (HTTPWanEnable), dan FiberHome (X_FH_Remoteweblogin/webloginenable). Tenda/TDTC aktif default dan hanya diubah kredensialnya di panel akun.')}</p>
         </div>
         <span class="tag ${enabled ? 'tag-on' : 'tag-warn'}" id="waStatusTag">
           ${enabled ? t('Aktif') : t('Nonaktif')}

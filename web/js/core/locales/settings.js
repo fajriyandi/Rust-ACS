@@ -259,8 +259,8 @@ export const en = {
   'Kelola multi akun dan role (admin, operator, viewer) di tab Akun & Role.':
     'Manage multiple accounts and roles (admin, operator, viewer) in the Accounts & Roles tab.',
   'Remote access modem via WAN': 'Modem remote access via WAN',
-  'Aktifkan/nonaktifkan akses web GUI modem dari WAN untuk ZTE (ServiceControl/AclServices) dan Huawei (HTTPWanEnable). Tenda/TDTC aktif default dan hanya diubah kredensialnya di panel akun.':
-    'Enable/disable modem web GUI access from WAN for ZTE (ServiceControl/AclServices) and Huawei (HTTPWanEnable). Tenda/TDTC is enabled by default and only its credentials are changed in the account panel.',
+  'Aktifkan/nonaktifkan akses web GUI modem dari WAN untuk ZTE (ServiceControl/AclServices), Huawei (HTTPWanEnable), dan FiberHome (X_FH_Remoteweblogin/webloginenable). Tenda/TDTC aktif default dan hanya diubah kredensialnya di panel akun.':
+    'Enable/disable modem web GUI access from WAN for ZTE (ServiceControl/AclServices), Huawei (HTTPWanEnable), and FiberHome (X_FH_Remoteweblogin/webloginenable). Tenda/TDTC is enabled by default and only its credentials are changed in the account panel.',
   'Aksi remote access': 'Remote access action',
   'Aktifkan HTTP/HTTPS dari WAN': 'Enable HTTP/HTTPS from WAN',
   'Nonaktifkan HTTP/HTTPS dari WAN': 'Disable HTTP/HTTPS from WAN',
