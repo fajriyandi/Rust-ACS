@@ -9,6 +9,9 @@ SERVICE_NAME="rust-acs"
 CWMP_PORT="${CWMP_PORT:-7547}"
 NBI_PORT="${NBI_PORT:-7557}"
 ADMIN_PORT="${ADMIN_PORT:-15100}"
+JOURNAL_MAX_USE="${JOURNAL_MAX_USE:-200M}"
+JOURNAL_MAX_RETENTION="${JOURNAL_MAX_RETENTION:-7day}"
+CONFIGURE_JOURNALD="${CONFIGURE_JOURNALD:-1}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 TMP_DIR="$(mktemp -d)"
 
@@ -428,6 +431,50 @@ backup_db() {
   done < <(ls -1t "$db".bak-* 2>/dev/null | tail -n +6 || true)
 }
 
+configure_journald() {
+  if [ "$CONFIGURE_JOURNALD" != "1" ]; then
+    log "Konfigurasi auto-vacuum journald dilewati (CONFIGURE_JOURNALD=$CONFIGURE_JOURNALD)."
+    return 0
+  fi
+
+  local conf_dir="/etc/systemd/journald.conf.d"
+  local conf_file="$conf_dir/${SERVICE_NAME}.conf"
+  local tmp_conf="$TMP_DIR/${SERVICE_NAME}-journald.conf"
+  local changed=0
+
+  mkdir -p "$conf_dir"
+  cat >"$tmp_conf" <<EOF
+# Dikelola oleh installer Rust-ACS (ubah via JOURNAL_MAX_USE / JOURNAL_MAX_RETENTION)
+[Journal]
+SystemMaxUse=$JOURNAL_MAX_USE
+MaxRetentionSec=$JOURNAL_MAX_RETENTION
+EOF
+
+  if [ ! -f "$conf_file" ] || ! cmp -s "$tmp_conf" "$conf_file"; then
+    install -m 0644 "$tmp_conf" "$conf_file"
+    changed=1
+  fi
+
+  if [ "$changed" -eq 1 ]; then
+    if systemctl restart systemd-journald >/dev/null 2>&1; then
+      log "Auto-vacuum journald aktif: $conf_file (SystemMaxUse=$JOURNAL_MAX_USE, MaxRetentionSec=$JOURNAL_MAX_RETENTION)"
+    else
+      log "PERINGATAN: gagal restart systemd-journald; perubahan di $conf_file akan aktif setelah reboot/restart journald." >&2
+    fi
+  else
+    log "Konfigurasi auto-vacuum journald sudah sesuai: $conf_file"
+  fi
+
+  if command -v journalctl >/dev/null 2>&1; then
+    journalctl --rotate >/dev/null 2>&1 || true
+    if journalctl --vacuum-size="$JOURNAL_MAX_USE" >/dev/null 2>&1; then
+      log "Journal vacuum dijalankan (batas: $JOURNAL_MAX_USE)."
+    else
+      log "PERINGATAN: journalctl --vacuum-size=$JOURNAL_MAX_USE gagal dijalankan." >&2
+    fi
+  fi
+}
+
 # --- 4. Pilih binary: lokal terbaru -> rilis -> dist -> build dari source ---
 NEED_SOURCE_BUILD=0
 LOCAL_BIN_RC=0
@@ -526,6 +573,7 @@ WantedBy=multi-user.target
 UNIT
 
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  configure_journald
   systemctl daemon-reload
   systemctl enable "$SERVICE_NAME" >/dev/null
   systemctl restart "$SERVICE_NAME"
