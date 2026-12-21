@@ -1,6 +1,6 @@
 use anyhow::Result;
 use time::{format_description::well_known::Rfc3339, Duration as TimeDuration, OffsetDateTime};
-use rusqlite::types::Value as SqlValue;
+pub use rusqlite::types::Value as SqlValue;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -16,6 +16,8 @@ const DEVICE_COLUMNS: &str = "id, oui, manufacturer, product_class, model_name, 
     rx_power, tx_power, temperature, pon_mode, wlan_ssid, wlan_password, \
     pppoe_username, pppoe_ip, wan_mac, vlan_id, active_devices, uptime_seconds";
 const ONLINE_WINDOW_SQL: &str = "last_inform != '' AND julianday(last_inform) >= julianday('now','-10 minutes')";
+const DEVICE_SORT_SQL: &str =
+    "lower(CASE WHEN pppoe_username != '' THEN pppoe_username ELSE serial_number END) ASC, id ASC";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct RxThresholds {
@@ -230,6 +232,16 @@ pub struct DeviceRecord {
     pub vlan_id: String,
     pub active_devices: i64,
     pub uptime_seconds: i64,
+}
+
+#[derive(Debug, Clone)]
+pub enum ParamPathFilter {
+    /// Match an exact parameter path or any descendant under `<prefix>.`.
+    Prefix(String),
+    /// Match any parameter path containing the given substring.
+    Contains(String),
+    /// Match any parameter path containing `contains` and ending with `suffix`.
+    ContainsEndsWith(String, String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -758,6 +770,144 @@ impl Db {
         Ok(out)
     }
 
+    fn like_escape(value: &str) -> String {
+        value
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    }
+
+    /// Fetch parameters for several devices in one query, grouped by device id.
+    /// Callers should pass bounded chunks (e.g. NBI_LIST_BATCH_SIZE) so peak
+    /// memory stays low even when the NBI list spans thousands of devices.
+    pub fn get_device_params_for_devices(
+        &self,
+        device_ids: &[String],
+    ) -> Result<HashMap<String, Vec<ParamRecord>>> {
+        self.get_device_params_for_devices_filtered(device_ids, &[])
+    }
+
+    /// Fetch parameters for several devices in one query, optionally restricted
+    /// by parameter path filters so NBI projections do not read unrelated rows.
+    pub fn get_device_params_for_devices_filtered(
+        &self,
+        device_ids: &[String],
+        filters: &[ParamPathFilter],
+    ) -> Result<HashMap<String, Vec<ParamRecord>>> {
+        let mut out: HashMap<String, Vec<ParamRecord>> = HashMap::new();
+        if device_ids.is_empty() {
+            return Ok(out);
+        }
+        let conn = self.conn();
+        let id_placeholders = std::iter::repeat("?")
+            .take(device_ids.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut values: Vec<SqlValue> = device_ids
+            .iter()
+            .map(|id| SqlValue::Text(id.clone()))
+            .collect();
+        let mut path_clauses: Vec<String> = Vec::new();
+        for filter in filters {
+            match filter {
+                ParamPathFilter::Prefix(prefix) => {
+                    path_clauses.push(
+                        "(path = ? OR (path >= ? AND path < ?))".to_string(),
+                    );
+                    values.push(SqlValue::Text(prefix.clone()));
+                    values.push(SqlValue::Text(format!("{prefix}.")));
+                    values.push(SqlValue::Text(format!("{prefix}/")));
+                }
+                ParamPathFilter::Contains(needle) => {
+                    path_clauses.push("path LIKE ? ESCAPE '\\'".to_string());
+                    values.push(SqlValue::Text(format!(
+                        "%{}%",
+                        Self::like_escape(needle)
+                    )));
+                }
+                ParamPathFilter::ContainsEndsWith(contains, suffix) => {
+                    path_clauses.push(
+                        "(path LIKE ? ESCAPE '\\' AND path LIKE ? ESCAPE '\\')".to_string(),
+                    );
+                    values.push(SqlValue::Text(format!(
+                        "%{}%",
+                        Self::like_escape(contains)
+                    )));
+                    values.push(SqlValue::Text(format!(
+                        "%{}",
+                        Self::like_escape(suffix)
+                    )));
+                }
+            }
+        }
+        let path_sql = if path_clauses.is_empty() {
+            String::new()
+        } else {
+            format!(" AND ({})", path_clauses.join(" OR "))
+        };
+        let sql = format!(
+            "SELECT device_id, path, value, param_type, updated_at, writable \
+             FROM device_parameters WHERE device_id IN ({id_placeholders}){path_sql} \
+             ORDER BY device_id ASC, path ASC"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(values.iter()), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                ParamRecord {
+                    path: r.get(1)?,
+                    value: r.get(2)?,
+                    param_type: r.get(3)?,
+                    updated_at: r.get(4)?,
+                    writable: r.get::<_, i64>(5)? != 0,
+                },
+            ))
+        })?;
+        for row in rows {
+            let (device_id, param) = row?;
+            out.entry(device_id).or_default().push(param);
+        }
+        Ok(out)
+    }
+
+    /// Lightweight path -> value maps for several devices in one query, used
+    /// by NBI query filtering without issuing one SELECT per device.
+    pub fn get_device_param_maps(
+        &self,
+        device_ids: &[String],
+    ) -> Result<HashMap<String, HashMap<String, String>>> {
+        let mut out: HashMap<String, HashMap<String, String>> = HashMap::new();
+        if device_ids.is_empty() {
+            return Ok(out);
+        }
+        let conn = self.conn();
+        let placeholders = std::iter::repeat("?")
+            .take(device_ids.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let values: Vec<SqlValue> = device_ids
+            .iter()
+            .map(|id| SqlValue::Text(id.clone()))
+            .collect();
+        let sql = format!(
+            "SELECT device_id, path, value FROM device_parameters \
+             WHERE device_id IN ({placeholders})"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(values.iter()), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (device_id, path, value) = row?;
+            out.entry(device_id).or_default().insert(path, value);
+        }
+        Ok(out)
+    }
+
     pub fn get_device_params_page(
         &self,
         device_id: &str,
@@ -829,8 +979,7 @@ impl Db {
         let mut out = Vec::new();
         if q.is_empty() {
             let sql = format!(
-                "SELECT {DEVICE_COLUMNS} FROM devices \
-                 ORDER BY lower(CASE WHEN pppoe_username != '' THEN pppoe_username ELSE serial_number END) ASC, id ASC"
+                "SELECT {DEVICE_COLUMNS} FROM devices ORDER BY {DEVICE_SORT_SQL}"
             );
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map([], map_device_row)?;
@@ -843,7 +992,7 @@ impl Db {
                  WHERE lower(id) LIKE ?1 OR lower(serial_number) LIKE ?1 OR lower(model_name) LIKE ?1 \
                     OR lower(manufacturer) LIKE ?1 OR lower(pppoe_username) LIKE ?1 OR lower(wlan_ssid) LIKE ?1 \
                     OR lower(pppoe_ip) LIKE ?1 OR lower(vendor_profile) LIKE ?1 \
-                 ORDER BY lower(CASE WHEN pppoe_username != '' THEN pppoe_username ELSE serial_number END) ASC, id ASC"
+                 ORDER BY {DEVICE_SORT_SQL}"
             );
             let mut stmt = conn.prepare(&sql)?;
             let pat = format!("%{q}%");
@@ -853,6 +1002,52 @@ impl Db {
             }
         }
         Ok(out)
+    }
+
+    /// NBI fast path when no query filter is present: device list and total
+    /// count are paginated directly in SQLite, before any parameter fetching.
+    pub fn list_devices_nbi_page(
+        &self,
+        skip: usize,
+        limit: usize,
+    ) -> Result<(Vec<DeviceRecord>, usize)> {
+        self.list_devices_nbi_filtered("1", &[], skip, limit)
+    }
+
+    /// NBI device list with a SQL WHERE clause already translated from the
+    /// GenieACS query subset that SQLite can evaluate directly.
+    pub fn list_devices_nbi_filtered(
+        &self,
+        where_sql: &str,
+        values: &[SqlValue],
+        skip: usize,
+        limit: usize,
+    ) -> Result<(Vec<DeviceRecord>, usize)> {
+        let conn = self.conn();
+        let count_sql = format!("SELECT COUNT(*) FROM devices WHERE {where_sql}");
+        let total: i64 = conn.query_row(
+            &count_sql,
+            params_from_iter(values.iter()),
+            |r| r.get(0),
+        )?;
+        let mut out = Vec::new();
+        if limit > 0 && skip <= i64::MAX as usize {
+            let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+            let offset_i64 = i64::try_from(skip).unwrap_or(i64::MAX);
+            let sql = format!(
+                "SELECT {DEVICE_COLUMNS} FROM devices WHERE {where_sql} \
+                 ORDER BY {DEVICE_SORT_SQL} LIMIT ? OFFSET ?"
+            );
+            let mut item_values: Vec<SqlValue> = values.to_vec();
+            item_values.push(SqlValue::Integer(limit_i64));
+            item_values.push(SqlValue::Integer(offset_i64));
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(params_from_iter(item_values.iter()), map_device_row)?;
+            for r in rows {
+                out.push(r?);
+            }
+        }
+        Ok((out, total.max(0) as usize))
     }
 
     pub fn list_devices_page(&self, query: &DeviceListQuery) -> Result<DeviceListPage> {
@@ -2854,6 +3049,94 @@ mod tests {
             .unwrap();
         let claimed = db.pop_next_pending_task("dev-migrate").unwrap().unwrap();
         assert_eq!(claimed.id, tid);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn bulk_param_fetch_and_nbi_pagination_work() {
+        let path = std::env::temp_dir().join(format!(
+            "rust-acs-nbi-db-test-{}-{}.db",
+            std::process::id(),
+            now_rfc3339().replace(':', "-")
+        ));
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        let mut dev_a = sample_device("dev-a");
+        dev_a.pppoe_username = "b@isp".to_string();
+        let mut dev_b = sample_device("dev-b");
+        dev_b.pppoe_username = "a@isp".to_string();
+        db.upsert_device_inform(&dev_a, &HashMap::new()).unwrap();
+        db.upsert_device_inform(&dev_b, &HashMap::new()).unwrap();
+
+        let mut params_a = HashMap::new();
+        params_a.insert(
+            "InternetGatewayDevice.DeviceInfo.SoftwareVersion".to_string(),
+            ("V1".to_string(), "xsd:string".to_string()),
+        );
+        params_a.insert(
+            "InternetGatewayDevice.DeviceInfo.HardwareVersion".to_string(),
+            ("H1".to_string(), "xsd:string".to_string()),
+        );
+        db.upsert_device_inform(&dev_a, &params_a).unwrap();
+        let mut params_b = HashMap::new();
+        params_b.insert(
+            "InternetGatewayDevice.DeviceInfo.SoftwareVersion".to_string(),
+            ("V2".to_string(), "xsd:string".to_string()),
+        );
+        db.upsert_device_inform(&dev_b, &params_b).unwrap();
+
+        let ids = vec!["dev-a".to_string(), "dev-b".to_string()];
+        let grouped = db.get_device_params_for_devices(&ids).unwrap();
+        assert_eq!(grouped["dev-a"].len(), 2);
+        assert_eq!(grouped["dev-b"].len(), 1);
+
+        let maps = db.get_device_param_maps(&ids).unwrap();
+        assert_eq!(
+            maps["dev-b"]
+                .get("InternetGatewayDevice.DeviceInfo.SoftwareVersion")
+                .map(String::as_str),
+            Some("V2")
+        );
+
+        let exact = db
+            .get_device_params_for_devices_filtered(
+                &ids,
+                &[ParamPathFilter::Prefix(
+                    "InternetGatewayDevice.DeviceInfo.SoftwareVersion".to_string(),
+                )],
+            )
+            .unwrap();
+        assert_eq!(exact["dev-a"].len(), 1);
+        assert_eq!(exact["dev-b"].len(), 1);
+
+        let subtree = db
+            .get_device_params_for_devices_filtered(
+                &[ids[0].clone()],
+                &[ParamPathFilter::Prefix(
+                    "InternetGatewayDevice.DeviceInfo".to_string(),
+                )],
+            )
+            .unwrap();
+        assert_eq!(subtree["dev-a"].len(), 2);
+
+        let filtered_page = db
+            .list_devices_nbi_filtered(
+                "id = ?",
+                &[SqlValue::Text("dev-b".to_string())],
+                0,
+                10,
+            )
+            .unwrap();
+        assert_eq!(filtered_page.1, 1);
+        assert_eq!(filtered_page.0[0].id, "dev-b");
+
+        let (page, total) = db.list_devices_nbi_page(0, 1).unwrap();
+        assert_eq!(total, 2);
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].id, "dev-b");
+        let (rest, total) = db.list_devices_nbi_page(1, 10).unwrap();
+        assert_eq!(total, 2);
+        assert_eq!(rest.len(), 1);
+        assert_eq!(rest[0].id, "dev-a");
         let _ = std::fs::remove_file(path);
     }
 

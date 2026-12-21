@@ -10,7 +10,7 @@
 
 [![Backend](https://img.shields.io/badge/Backend-Rust%20(Tokio%20%2B%20Axum)-orange?style=flat-square)](#)
 [![Frontend](https://img.shields.io/badge/Frontend-Vanilla%20JS%20%2B%20CSS%20(Embedded)-f7df1e?style=flat-square)](#)
-[![Binary Size](https://img.shields.io/badge/Binary-~11%20MB-00f5b8?style=flat-square)](#)
+[![Binary Size](https://img.shields.io/badge/Binary-~13%20MB-00f5b8?style=flat-square)](#)
 [![RAM Usage](https://img.shields.io/badge/RAM-~45%20MB%20(790%20ONT)-38bdf8?style=flat-square)](#)
 [![Arch](https://img.shields.io/badge/Target-Armbian%20ARM64%20%7C%20Linux%20x86__64-6366f1?style=flat-square)](#)
 [![NBI](https://img.shields.io/badge/GenieACS%20NBI-Port%207557%20Compatible-10b981?style=flat-square)](#)
@@ -50,7 +50,7 @@
 
 **Rust-ACS** is an **Auto Configuration Server (ACS)** application based on the **TR-069 / CWMP** protocol with **its entire backend written from scratch in Rust** — no Node.js, no Python, and no MongoDB. Its Web Dashboard UI is **vanilla HTML/CSS/JavaScript** (no framework, no `npm`, no build step) embedded into the binary at compile time.
 
-Everything needed for **core TR-069** (CWMP Server, GenieACS-Compatible NBI API, Web Dashboard UI, GenieACS Import, and ONT Vendor Profiles) is packaged in **1 single binary file (~11 MB)** + **1 SQLite database file (WAL mode)**. There are no external runtimes to install — just the binary + SQLite.
+Everything needed for **core TR-069** (CWMP Server, GenieACS-Compatible NBI API, Web Dashboard UI, GenieACS Import, and ONT Vendor Profiles) is packaged in **1 single binary file (~13 MB)** + **1 SQLite database file (WAL mode)**. There are no external runtimes to install — just the binary + SQLite.
 
 ### 🧱 Stack & Code Composition
 
@@ -214,6 +214,7 @@ At ≤640px, the topbar splits into two rows: page title + menu button on top, t
 - SQLite WAL + connection pool (`DB_POOL_SIZE`, default 6), `busy_timeout`, `synchronous=NORMAL`, cache & temp store tuning.
 - Indexes for `last_inform`, `rx_power`, `manufacturer`, `vendor_profile`, `tasks(created_at)`, `faults(created_at)`.
 - Heavy list/statistics queries moved to `spawn_blocking`.
+- NBI `/devices` applies `projection` server-side, pushes common field filters down to SQL (complex/regex queries still fall back to in-memory filtering), fetches only projected parameter paths in bounded batches (`NBI_LIST_BATCH_SIZE`, default 32) with bulk queries, and streams JSON directly without building a per-device `serde_json::Value` tree; concurrent heavy list requests are capped (`NBI_LIST_CONCURRENCY`, default 2).
 - **v1.1.6 memory optimization**: hot CWMP/API paths now read only the required settings keys (`get_setting` / `get_settings`) instead of copying the entire `settings` table per request. With 790 ONTs, process RSS dropped from ~212 MB to **~45 MB** and CPU from ~160% to **~80%**, with no change to TR-069, provisioning, or API behavior.
 - One-click GenieACS import via NBI URL.
 
@@ -353,6 +354,9 @@ Common causes:
 - `DB_PATH` (default `rust-acs.db`; service uses `/opt/rust-acs/rust-acs.db`)
 - `PROFILES_DIR` (default `profiles`)
 - `DB_POOL_SIZE` (default `6`)
+- `NBI_LIST_BATCH_SIZE` (default `32`; devices per parameter batch query for NBI `/devices`, clamped 1–256)
+- `NBI_LIST_CONCURRENCY` (default `2`; max concurrent heavy NBI `/devices` requests, clamped 1–16)
+- `NBI_STREAM_CHUNK_BYTES` (default `16384`; streaming response chunk buffer size for NBI `/devices`, clamped 1 KB–256 KB)
 - `CWMP_SESSION_TIMEOUT_SECS` (default `300`; idle CWMP sessions are cleaned up automatically)
 - `CWMP_TASK_TIMEOUT_SECS` (default `120`; tasks with no CPE response are requeued with backoff)
 - `CWMP_SUMMON_TIMEOUT_SECS` (default `7`; HTTP Connection Request / Summon timeout)

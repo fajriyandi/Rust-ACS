@@ -10,7 +10,7 @@
 
 [![Backend](https://img.shields.io/badge/Backend-Rust%20(Tokio%20%2B%20Axum)-orange?style=flat-square)](#)
 [![Frontend](https://img.shields.io/badge/Frontend-Vanilla%20JS%20%2B%20CSS%20(Embedded)-f7df1e?style=flat-square)](#)
-[![Binary Size](https://img.shields.io/badge/Binary-~11%20MB-00f5b8?style=flat-square)](#)
+[![Binary Size](https://img.shields.io/badge/Binary-~13%20MB-00f5b8?style=flat-square)](#)
 [![RAM Usage](https://img.shields.io/badge/RAM-~45%20MB%20(790%20ONT)-38bdf8?style=flat-square)](#)
 [![Arch](https://img.shields.io/badge/Target-Armbian%20ARM64%20%7C%20Linux%20x86__64-6366f1?style=flat-square)](#)
 [![NBI](https://img.shields.io/badge/GenieACS%20NBI-Port%207557%20Compatible-10b981?style=flat-square)](#)
@@ -50,7 +50,7 @@
 
 **Rust-ACS** adalah aplikasi **Auto Configuration Server (ACS)** berbasis protokol **TR-069 / CWMP** dengan **seluruh backend ditulis dari nol dalam bahasa Rust** — tanpa Node.js, tanpa Python, dan tanpa MongoDB. Dashboard Web UI-nya adalah **HTML/CSS/JavaScript vanilla** (tanpa framework, tanpa `npm`, tanpa build step) yang di-embed ke dalam binary saat kompilasi.
 
-Seluruh kebutuhan **core TR-069** (CWMP Server, GenieACS-Compatible NBI API, Dashboard Web UI, Import GenieACS, dan Profil Vendor ONT) dikemas dalam **1 file binary tunggal (~11 MB)** + **1 file database SQLite (WAL mode)**. Tidak ada runtime eksternal yang perlu dipasang — cukup binary + SQLite.
+Seluruh kebutuhan **core TR-069** (CWMP Server, GenieACS-Compatible NBI API, Dashboard Web UI, Import GenieACS, dan Profil Vendor ONT) dikemas dalam **1 file binary tunggal (~13 MB)** + **1 file database SQLite (WAL mode)**. Tidak ada runtime eksternal yang perlu dipasang — cukup binary + SQLite.
 
 ### 🧱 Stack & Komposisi Kode
 
@@ -214,6 +214,7 @@ Di layar ≤640px, topbar dipecah menjadi dua baris: judul halaman + tombol menu
 - SQLite WAL + connection pool (`DB_POOL_SIZE`, default 6), `busy_timeout`, `synchronous=NORMAL`, cache & temp store tuning.
 - Index untuk `last_inform`, `rx_power`, `manufacturer`, `vendor_profile`, `tasks(created_at)`, `faults(created_at)`.
 - Query daftar/statistik berat dipindah ke `spawn_blocking`.
+- NBI `/devices` menerapkan `projection` di server, mendorong filter field umum ke SQL (query kompleks/regex tetap fallback di memori), mengambil parameter hanya untuk path yang diproyeksikan per batch (`NBI_LIST_BATCH_SIZE`, default 32) dengan query bulk, dan men-stream JSON langsung tanpa membangun `serde_json::Value` tree per device; jumlah request list berat dibatasi (`NBI_LIST_CONCURRENCY`, default 2).
 - **Optimasi memori v1.1.6**: hot path CWMP/API hanya membaca key settings yang dibutuhkan (`get_setting` / `get_settings`) alih-alih menyalin seluruh tabel `settings` per request. Pada 790 ONT, RSS proses turun dari ~212 MB menjadi **~45 MB** dan CPU dari ~160% menjadi **~80%**, tanpa mengubah perilaku TR-069, provisioning, atau API.
 - Import GenieACS 1-klik via NBI URL.
 
@@ -353,6 +354,9 @@ Penyebab umum:
 - `DB_PATH` (default `rust-acs.db`; service memakai `/opt/rust-acs/rust-acs.db`)
 - `PROFILES_DIR` (default `profiles`)
 - `DB_POOL_SIZE` (default `6`)
+- `NBI_LIST_BATCH_SIZE` (default `32`; jumlah device per batch query parameter pada NBI `/devices`, clamp 1–256)
+- `NBI_LIST_CONCURRENCY` (default `2`; batas request NBI `/devices` berat yang berjalan bersamaan, clamp 1–16)
+- `NBI_STREAM_CHUNK_BYTES` (default `16384`; ukuran buffer chunk streaming respons NBI `/devices`, clamp 1 KB–256 KB)
 - `CWMP_SESSION_TIMEOUT_SECS` (default `300`; sesi CWMP yang idle dibersihkan otomatis)
 - `CWMP_TASK_TIMEOUT_SECS` (default `120`; task tanpa respons CPE di-requeue dengan backoff)
 - `CWMP_SUMMON_TIMEOUT_SECS` (default `7`; timeout HTTP Connection Request / Summon)

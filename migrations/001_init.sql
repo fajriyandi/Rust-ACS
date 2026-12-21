@@ -54,6 +54,9 @@ CREATE INDEX IF NOT EXISTS idx_devices_last_inform ON devices(last_inform);
 CREATE INDEX IF NOT EXISTS idx_devices_rx_power ON devices(rx_power);
 CREATE INDEX IF NOT EXISTS idx_devices_manufacturer ON devices(manufacturer);
 CREATE INDEX IF NOT EXISTS idx_devices_vendor_profile ON devices(vendor_profile);
+-- Match the default NBI/admin ordering expression so device listing avoids a full sort.
+CREATE INDEX IF NOT EXISTS idx_devices_sort_key
+    ON devices(lower(CASE WHEN pppoe_username != '' THEN pppoe_username ELSE serial_number END), id);
 
 CREATE TABLE IF NOT EXISTS tasks (
     id TEXT PRIMARY KEY,
