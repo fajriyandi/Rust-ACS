@@ -11,7 +11,7 @@
 [![Backend](https://img.shields.io/badge/Backend-Rust%20(Tokio%20%2B%20Axum)-orange?style=flat-square)](#)
 [![Frontend](https://img.shields.io/badge/Frontend-Vanilla%20JS%20%2B%20CSS%20(Embedded)-f7df1e?style=flat-square)](#)
 [![Binary Size](https://img.shields.io/badge/Binary-~11%20MB-00f5b8?style=flat-square)](#)
-[![RAM Usage](https://img.shields.io/badge/RAM-~140%20MB%20(790%20ONT)-38bdf8?style=flat-square)](#)
+[![RAM Usage](https://img.shields.io/badge/RAM-~45%20MB%20(790%20ONT)-38bdf8?style=flat-square)](#)
 [![Arch](https://img.shields.io/badge/Target-Armbian%20ARM64%20%7C%20Linux%20x86__64-6366f1?style=flat-square)](#)
 [![NBI](https://img.shields.io/badge/GenieACS%20NBI-Port%207557%20Compatible-10b981?style=flat-square)](#)
 
@@ -78,13 +78,13 @@ Terima kasih kepada **Alijaya** atas kontribusi dan fondasi awal project ini.
 
 | Aspek | Stack Lama (GenieACS + MongoDB + Python) | **Rust-ACS (Rust Backend + Embedded UI)** |
 | :--- | :--- | :--- |
-| **Pemakaian RAM (790 ONT)** | ~1.300 MB | **~140 MB** |
+| **Pemakaian RAM (790 ONT)** | ~1.300 MB | **~45 MB** |
 | **Jumlah Service** | 5–6 service terpisah | **1 binary tunggal (`systemd`)** |
 | **Database** | MongoDB | **SQLite WAL + connection pool + index** |
 | **Instalasi** | Node.js, npm, MongoDB, Python, pip | **Copy 1 file binary & jalankan** |
 | **Kompatibilitas NBI** | Port `7557` | **Kompatibel Port `7557` (+ Basic Auth opsional)** |
 
-> Uji terbaru: **790 ONT** terdaftar (~700 aktif/online) — RSS proses **~140 MB**, `systemd` MemoryCurrent **~160–230 MB** (termasuk page cache, bervariasi mengikuti beban).
+> Uji terbaru (v1.1.6): **790 ONT** terdaftar (~700 aktif/online) — RSS proses **~45–50 MB**, `systemd` MemoryCurrent **~65–70 MB** (termasuk page cache, bervariasi mengikuti beban), CPU aplikasi **~80%** pada 8 core.
 
 ---
 
@@ -214,6 +214,7 @@ Di layar ≤640px, topbar dipecah menjadi dua baris: judul halaman + tombol menu
 - SQLite WAL + connection pool (`DB_POOL_SIZE`, default 6), `busy_timeout`, `synchronous=NORMAL`, cache & temp store tuning.
 - Index untuk `last_inform`, `rx_power`, `manufacturer`, `vendor_profile`, `tasks(created_at)`, `faults(created_at)`.
 - Query daftar/statistik berat dipindah ke `spawn_blocking`.
+- **Optimasi memori v1.1.6**: hot path CWMP/API hanya membaca key settings yang dibutuhkan (`get_setting` / `get_settings`) alih-alih menyalin seluruh tabel `settings` per request. Pada 790 ONT, RSS proses turun dari ~212 MB menjadi **~45 MB** dan CPU dari ~160% menjadi **~80%**, tanpa mengubah perilaku TR-069, provisioning, atau API.
 - Import GenieACS 1-klik via NBI URL.
 
 ---

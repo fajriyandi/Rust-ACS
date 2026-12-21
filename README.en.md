@@ -11,7 +11,7 @@
 [![Backend](https://img.shields.io/badge/Backend-Rust%20(Tokio%20%2B%20Axum)-orange?style=flat-square)](#)
 [![Frontend](https://img.shields.io/badge/Frontend-Vanilla%20JS%20%2B%20CSS%20(Embedded)-f7df1e?style=flat-square)](#)
 [![Binary Size](https://img.shields.io/badge/Binary-~11%20MB-00f5b8?style=flat-square)](#)
-[![RAM Usage](https://img.shields.io/badge/RAM-~140%20MB%20(790%20ONT)-38bdf8?style=flat-square)](#)
+[![RAM Usage](https://img.shields.io/badge/RAM-~45%20MB%20(790%20ONT)-38bdf8?style=flat-square)](#)
 [![Arch](https://img.shields.io/badge/Target-Armbian%20ARM64%20%7C%20Linux%20x86__64-6366f1?style=flat-square)](#)
 [![NBI](https://img.shields.io/badge/GenieACS%20NBI-Port%207557%20Compatible-10b981?style=flat-square)](#)
 
@@ -78,13 +78,13 @@ Thanks to **Alijaya** for the contribution and foundation of this project.
 
 | Aspect | Old Stack (GenieACS + MongoDB + Python) | **Rust-ACS (Rust Backend + Embedded UI)** |
 | :--- | :--- | :--- |
-| **RAM Usage (790 ONTs)** | ~1,300 MB | **~140 MB** |
+| **RAM Usage (790 ONTs)** | ~1,300 MB | **~45 MB** |
 | **Number of Services** | 5–6 separate services | **1 single binary (`systemd`)** |
 | **Database** | MongoDB | **SQLite WAL + connection pool + indexes** |
 | **Installation** | Node.js, npm, MongoDB, Python, pip | **Copy 1 binary file & run** |
 | **NBI Compatibility** | Port `7557` | **Compatible with Port `7557` (+ optional Basic Auth)** |
 
-> Latest test: **790 ONTs** registered (~700 active/online) — process RSS **~140 MB**, `systemd` MemoryCurrent **~160–230 MB** (including page cache, varies with load).
+> Latest test (v1.1.6): **790 ONTs** registered (~700 active/online) — process RSS **~45–50 MB**, `systemd` MemoryCurrent **~65–70 MB** (including page cache, varies with load), app CPU **~80%** on 8 cores.
 
 ---
 
@@ -214,6 +214,7 @@ At ≤640px, the topbar splits into two rows: page title + menu button on top, t
 - SQLite WAL + connection pool (`DB_POOL_SIZE`, default 6), `busy_timeout`, `synchronous=NORMAL`, cache & temp store tuning.
 - Indexes for `last_inform`, `rx_power`, `manufacturer`, `vendor_profile`, `tasks(created_at)`, `faults(created_at)`.
 - Heavy list/statistics queries moved to `spawn_blocking`.
+- **v1.1.6 memory optimization**: hot CWMP/API paths now read only the required settings keys (`get_setting` / `get_settings`) instead of copying the entire `settings` table per request. With 790 ONTs, process RSS dropped from ~212 MB to **~45 MB** and CPU from ~160% to **~80%**, with no change to TR-069, provisioning, or API behavior.
 - One-click GenieACS import via NBI URL.
 
 ---
