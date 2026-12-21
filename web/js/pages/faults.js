@@ -20,6 +20,18 @@ function tagContent(xml, tag) {
   return decodeXmlEntities(match[1].replace(/<[^>]+>/g, '')).trim();
 }
 
+function parseFaultContext(detail) {
+  const raw = String(detail || '');
+  const re = /<!--\s*rust-acs-context\s*([\s\S]*?)-->/i;
+  const match = re.exec(raw);
+  if (!match) return { context: null, detail: raw };
+  let context = null;
+  try {
+    context = JSON.parse(match[1].trim());
+  } catch (_) {}
+  return { context, detail: raw.replace(re, '').trim() };
+}
+
 function parseFaultDetail(detail) {
   const xml = String(detail || '');
   const entries = [];
@@ -55,6 +67,70 @@ function renderFaultParams(entries) {
   return `<div class="fault-param-list">${rows.join('')}</div>`;
 }
 
+function renderFaultContext(context, entries) {
+  if (!context || typeof context !== 'object') return '';
+  const attempted = Array.isArray(context.attempted_params) ? context.attempted_params : [];
+  const deviceFaults = Array.isArray(context.device_faults) ? context.device_faults : [];
+  const paths = Array.isArray(context.paths) ? context.paths.map(String).filter(Boolean) : [];
+  const remaining = Array.isArray(context.remaining_params)
+    ? context.remaining_params.map(String).filter(Boolean)
+    : [];
+  const learned = Array.isArray(context.learned_unsupported)
+    ? context.learned_unsupported.map(String).filter(Boolean)
+    : [];
+  const failedByName = new Map();
+  for (const item of [...deviceFaults, ...entries]) {
+    const name = String(item?.name || '').trim();
+    if (name) failedByName.set(name, item);
+  }
+  const head = [];
+  if (context.task_type) head.push(`<span class="tag">${esc(context.task_type)}</span>`);
+  if (context.task_id) head.push(`<code class="muted fs-115">${esc(context.task_id)}</code>`);
+  const parts = [];
+  if (head.length) {
+    parts.push(`
+      <div class="fault-context-head">
+        <span class="muted fs-115">${esc(t('Konteks task ACS'))}</span>
+        ${head.join('')}
+      </div>`);
+  }
+  if (attempted.length) {
+    const rows = attempted.map((item) => {
+      const name = String(item?.name || '').trim();
+      const hasValue = item && Object.prototype.hasOwnProperty.call(item, 'value')
+        && item.value !== null && item.value !== undefined;
+      const value = hasValue ? String(item.value) : '';
+      const failed = failedByName.get(name);
+      return `
+        <div class="fault-param">
+          <code>${esc(name || '-')}</code>
+          ${value !== '' ? `<span class="fault-param-value">= ${esc(value)}</span>` : ''}
+          ${failed?.code ? `<span class="tag tag-off">${esc(failed.code)}</span>` : ''}
+        </div>`;
+    }).join('');
+    parts.push(`<div class="fault-context-label">${esc(t('Parameter yang dikirim ACS ({count})', { count: attempted.length }))}</div>`);
+    parts.push(`<div class="fault-param-list">${rows}</div>`);
+    if (!entries.length && !deviceFaults.length) {
+      parts.push(`<div class="fault-context-note">${esc(t('Perangkat menolak seluruh operasi tanpa menyebut parameter tertentu. Daftar di atas adalah parameter yang dikirim ACS.'))}</div>`);
+    }
+  }
+  if (paths.length) {
+    parts.push(`<div class="fault-context-label">${esc(t('Path task ({count})', { count: paths.length }))}</div>`);
+    parts.push(`<div class="fault-param-list">${paths.map((path) => `<div class="fault-param"><code>${esc(path)}</code></div>`).join('')}</div>`);
+  }
+  if (learned.length) {
+    parts.push(`<div class="fault-context-note">${esc(t('Tidak dikirim ulang (ditandai tidak didukung): {names}', { names: learned.join(', ') }))}</div>`);
+  }
+  if (context.retry_scheduled) {
+    const note = remaining.length
+      ? t('Sisa {count} parameter dijadwalkan ulang otomatis: {names}', { count: remaining.length, names: remaining.join(', ') })
+      : t('Sisa parameter dijadwalkan ulang otomatis.');
+    parts.push(`<div class="fault-context-note">${esc(note)}</div>`);
+  }
+  if (!parts.length) return '';
+  return `<div class="fault-context">${parts.join('')}</div>`;
+}
+
 function renderFaultDetail(detail, hasParams) {
   const raw = String(detail || '').trim();
   if (!raw) return '';
@@ -79,7 +155,8 @@ export async function renderFaults(view, context = {}) {
   state.faultPage = pageData.page || 1;
 
   const rows = list.map((fault) => {
-    const entries = parseFaultDetail(fault.detail);
+    const { context, detail } = parseFaultContext(fault.detail);
+    const entries = parseFaultDetail(detail);
     return `
     <tr>
       <td class="mono">${esc(formatDateTime(fault.created_at))}</td>
@@ -93,7 +170,8 @@ export async function renderFaults(view, context = {}) {
         <div class="fault-message">
           <div>${esc(fault.message)}</div>
           ${renderFaultParams(entries)}
-          ${renderFaultDetail(fault.detail, entries.length > 0)}
+          ${renderFaultContext(context, entries)}
+          ${renderFaultDetail(detail, entries.length > 0)}
         </div>
       </td>
     </tr>`;
@@ -137,7 +215,7 @@ export async function renderFaults(view, context = {}) {
               data-change="filter-faults">
             <select id="faultFilterCode" class="input-compact" data-change="filter-faults" aria-label="${t('Filter kode fault')}">
               <option value="">${t('Semua kode fault')}</option>
-              ${['9001', '9002', '9003', '9004', '9005', '9006', '9007', '9010', '9800'].map((code) => `
+              ${['9001', '9002', '9003', '9004', '9005', '9006', '9007', '9008', '9010', '9800'].map((code) => `
                 <option value="${code}" ${state.faultCode === code ? 'selected' : ''}>${code}</option>`).join('')}
             </select>
             <button type="button" class="btn btn-ghost btn-sm" data-action="reset-fault-filters">

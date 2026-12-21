@@ -327,6 +327,127 @@ pub fn get_unsupported_subtrees(db: &Db, device_id: &str) -> std::collections::H
 
 const WLAN_TR098_ROOT: &str = "InternetGatewayDevice.LANDevice.1.WLANConfiguration.";
 
+const FAULT_CONTEXT_OPEN: &str = "<!-- rust-acs-context\n";
+const FAULT_CONTEXT_CLOSE: &str = "\n-->";
+
+fn fault_param_name_is_sensitive(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("password")
+        || lower.contains("passwd")
+        || lower.ends_with(".pass")
+        || lower.contains("secret")
+        || lower.contains("credential")
+        || lower.contains("key")
+        || lower.contains("token")
+}
+
+fn masked_fault_param_value(name: &str, value: &serde_json::Value) -> serde_json::Value {
+    let raw = match value {
+        serde_json::Value::Null => return serde_json::Value::Null,
+        serde_json::Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    if fault_param_name_is_sensitive(name) && !raw.is_empty() {
+        serde_json::Value::String("***".to_string())
+    } else {
+        serde_json::Value::String(raw)
+    }
+}
+
+/// Build a compact, non-secret snapshot of the active CWMP task so generic
+/// faults (for example a SOAP 9003 without a ParameterName) still tell the
+/// operator exactly which parameters the ACS sent.
+fn task_fault_context(sess: &CwmpSession) -> Option<serde_json::Value> {
+    let task_type = sess.active_task_type.as_deref().map(str::trim)?;
+    if task_type.is_empty() {
+        return None;
+    }
+
+    let mut ctx = serde_json::Map::new();
+    ctx.insert("task_id".to_string(), serde_json::json!(sess.active_task_id));
+    ctx.insert("task_type".to_string(), serde_json::json!(task_type));
+
+    if task_type == "set_params" {
+        let attempted: Vec<serde_json::Value> = sess
+            .active_task_payload
+            .as_ref()
+            .and_then(|payload| payload["params"].as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        let name = item["name"].as_str()?.trim();
+                        if name.is_empty() {
+                            return None;
+                        }
+                        let mut param = serde_json::Map::new();
+                        param.insert("name".to_string(), serde_json::json!(name));
+                        if let Some(value) = item.get("value") {
+                            param.insert(
+                                "value".to_string(),
+                                masked_fault_param_value(name, value),
+                            );
+                        }
+                        if let Some(param_type) = item
+                            .get("type")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                        {
+                            param.insert("type".to_string(), serde_json::json!(param_type));
+                        }
+                        Some(serde_json::Value::Object(param))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !attempted.is_empty() {
+            ctx.insert("attempted_params".to_string(), serde_json::json!(attempted));
+        }
+    } else {
+        if !sess.active_task_paths.is_empty() {
+            ctx.insert(
+                "paths".to_string(),
+                serde_json::json!(sess.active_task_paths),
+            );
+        }
+        if let Some(payload) = sess.active_task_payload.as_ref() {
+            for key in [
+                "path",
+                "paths",
+                "object_name",
+                "command_key",
+                "delay_seconds",
+            ] {
+                if let Some(value) = payload.get(key).filter(|v| !v.is_null()) {
+                    ctx.entry(key.to_string())
+                        .or_insert_with(|| value.clone());
+                }
+            }
+        }
+    }
+
+    Some(serde_json::Value::Object(ctx))
+}
+
+fn append_fault_context(detail: &str, context: &serde_json::Value) -> String {
+    let mut payload = serde_json::to_string(context).unwrap_or_default();
+    // Keep the JSON safe inside an XML comment.
+    payload = payload.replace("--", "\\u002d\\u002d");
+    let trimmed = detail.trim_end();
+    if trimmed.is_empty() {
+        format!("{FAULT_CONTEXT_OPEN}{payload}{FAULT_CONTEXT_CLOSE}")
+    } else {
+        format!("{trimmed}\n\n{FAULT_CONTEXT_OPEN}{payload}{FAULT_CONTEXT_CLOSE}")
+    }
+}
+
+fn fault_detail_with_task_context(detail: &str, sess: &CwmpSession) -> String {
+    match task_fault_context(sess) {
+        Some(context) => append_fault_context(detail, &context),
+        None => detail.to_string(),
+    }
+}
+
 /// Fallback paths when the full WLANConfiguration subtree is rejected by an
 /// ONT. Try WLAN 1 subtree first; if that is also rejected, refresh the
 /// important leaves individually so SSID, client list, and TotalAssociations
@@ -801,7 +922,9 @@ fn unsupported_params_key(device_id: &str) -> String {
     format!("unsupported_set_params::{}", device_id)
 }
 
-/// Parameter names that a specific ONT has rejected with 9005 "Invalid parameter name".
+/// Parameter names that a specific ONT has permanently rejected with
+/// 9005 "Invalid parameter name" or 9008 "Attempt to set a non-writable
+/// parameter". Future set_params tasks skip them for this device.
 pub fn get_unsupported_set_params(
     db: &Db,
     device_id: &str,
@@ -2013,7 +2136,7 @@ pub async fn cwmp_handler(
             if let Some(sid) = existing_sid.clone() {
                 let sess_opt = state.sessions.lock().unwrap().get(&sid).cloned();
                 if let Some(sess) = sess_opt {
-                    if let Some(tid) = sess.active_task_id {
+                    if let Some(ref tid) = sess.active_task_id {
                         let _ = state.db.finish_task(
                             &tid,
                             "done",
@@ -2119,7 +2242,7 @@ pub async fn cwmp_handler(
                         .map(|p| (p.name.clone(), p.writable))
                         .collect();
                     let _ = state.db.upsert_device_param_metadata(&sess.device_id, &metadata);
-                    if let Some(tid) = sess.active_task_id {
+                    if let Some(ref tid) = sess.active_task_id {
                         let writable = params.iter().filter(|p| p.writable).count();
                         let result = format!(
                             "{} parameter ditemukan ({} writable)",
@@ -2139,7 +2262,7 @@ pub async fn cwmp_handler(
                 let sess_opt = state.sessions.lock().unwrap().get(&sid).cloned();
                 if let Some(sess) = sess_opt {
                     save_parameter_attributes(&state.db, &sess.device_id, &params);
-                    if let Some(tid) = sess.active_task_id {
+                    if let Some(ref tid) = sess.active_task_id {
                         let result = format!(
                             "Parameter attributes updated ({} parameter)",
                             params.len()
@@ -2156,7 +2279,7 @@ pub async fn cwmp_handler(
             if let Some(sid) = existing_sid {
                 let sess_opt = state.sessions.lock().unwrap().get(&sid).cloned();
                 if let Some(sess) = sess_opt {
-                    if let Some(tid) = sess.active_task_id {
+                    if let Some(ref tid) = sess.active_task_id {
                         if status == 0 {
                             if let Some(arr) = sess
                                 .active_task_payload
@@ -2209,7 +2332,7 @@ pub async fn cwmp_handler(
                                 "cwmp",
                                 &format!("SET_ATTRIBUTES_STATUS_{}", status),
                                 &result,
-                                "",
+                                &fault_detail_with_task_context("", &sess),
                             );
                         }
                     }
@@ -2224,7 +2347,7 @@ pub async fn cwmp_handler(
                 let sess_opt = state.sessions.lock().unwrap().get(&sid).cloned();
                 if let Some(sess) = sess_opt {
                     save_rpc_methods(&state.db, &sess.device_id, &methods);
-                    if let Some(tid) = sess.active_task_id {
+                    if let Some(ref tid) = sess.active_task_id {
                         let _ = state.db.finish_task(
                             &tid,
                             "done",
@@ -2241,7 +2364,7 @@ pub async fn cwmp_handler(
             if let Some(sid) = existing_sid {
                 let sess_opt = state.sessions.lock().unwrap().get(&sid).cloned();
                 if let Some(sess) = sess_opt {
-                    if let Some(tid) = sess.active_task_id {
+                    if let Some(ref tid) = sess.active_task_id {
                         let delay = sess
                             .active_task_payload
                             .as_ref()
@@ -2323,7 +2446,7 @@ pub async fn cwmp_handler(
                 let sess_opt = state.sessions.lock().unwrap().get(&sid).cloned();
                 if let Some(sess) = sess_opt {
                     if status != 0 {
-                        if let Some(tid) = sess.active_task_id {
+                        if let Some(ref tid) = sess.active_task_id {
                             let result = format!("SetParameterValues gagal (status={})", status);
                             let _ = state.db.finish_task(&tid, "failed", &result);
                             let _ = state.db.record_fault(
@@ -2331,12 +2454,12 @@ pub async fn cwmp_handler(
                                 "cwmp",
                                 &format!("SPV_STATUS_{}", status),
                                 &result,
-                                "",
+                                &fault_detail_with_task_context("", &sess),
                             );
                         }
                         return dispatch_next_or_close(&state, &sid);
                     }
-                    if let Some(tid) = sess.active_task_id {
+                    if let Some(ref tid) = sess.active_task_id {
                         let skipped: Vec<String> = sess
                             .active_task_payload
                             .as_ref()
@@ -2506,7 +2629,7 @@ pub async fn cwmp_handler(
             if let Some(sid) = existing_sid {
                 let sess_opt = state.sessions.lock().unwrap().get(&sid).cloned();
                 if let Some(sess) = sess_opt {
-                    if let Some(tid) = sess.active_task_id {
+                    if let Some(ref tid) = sess.active_task_id {
                         if status == 0 {
                             let _ = state.db.finish_task(&tid, "done", &format!("Object deleted (status={})", status));
                         } else {
@@ -2517,7 +2640,7 @@ pub async fn cwmp_handler(
                                 "cwmp",
                                 &format!("SPV_STATUS_{}", status),
                                 &result,
-                                "",
+                                &fault_detail_with_task_context("", &sess),
                             );
                         }
                     }
@@ -2559,7 +2682,7 @@ pub async fn cwmp_handler(
             if let Some(sid) = existing_sid {
                 let sess_opt = state.sessions.lock().unwrap().get(&sid).cloned();
                 if let Some(sess) = sess_opt {
-                    if let Some(tid) = sess.active_task_id {
+                    if let Some(ref tid) = sess.active_task_id {
                         if status == 0 {
                             let cmd = sess
                                 .active_task_payload
@@ -2587,7 +2710,7 @@ pub async fn cwmp_handler(
                                 "cwmp",
                                 &format!("DOWNLOAD_STATUS_{}", status),
                                 &result,
-                                "",
+                                &fault_detail_with_task_context("", &sess),
                             );
                         }
                     }
@@ -2601,7 +2724,7 @@ pub async fn cwmp_handler(
             if let Some(sid) = existing_sid {
                 let sess_opt = state.sessions.lock().unwrap().get(&sid).cloned();
                 if let Some(sess) = sess_opt {
-                    if let Some(tid) = sess.active_task_id {
+                    if let Some(ref tid) = sess.active_task_id {
                         let pl = sess.active_task_payload.as_ref();
                         let cmd = pl.and_then(|p| p["command_key"].as_str()).unwrap_or("");
                         let delay = pl.and_then(|p| p["delay_seconds"].as_u64()).unwrap_or(0);
@@ -2632,7 +2755,7 @@ pub async fn cwmp_handler(
             if let Some(sid) = existing_sid {
                 let sess_opt = state.sessions.lock().unwrap().get(&sid).cloned();
                 if let Some(sess) = sess_opt {
-                    if let Some(tid) = sess.active_task_id {
+                    if let Some(ref tid) = sess.active_task_id {
                         if status == 0 {
                             let _ = state.db.finish_task(
                                 &tid,
@@ -2670,7 +2793,7 @@ pub async fn cwmp_handler(
                                 "cwmp",
                                 &format!("CANCEL_TRANSFER_STATUS_{}", status),
                                 &result,
-                                "",
+                                &fault_detail_with_task_context("", &sess),
                             );
                         }
                     }
@@ -2685,7 +2808,7 @@ pub async fn cwmp_handler(
                 let sess_opt = state.sessions.lock().unwrap().get(&sid).cloned();
                 if let Some(sess) = sess_opt {
                     let succeeded = status == 0 && instance_number > 0;
-                    if let Some(tid) = sess.active_task_id {
+                    if let Some(ref tid) = sess.active_task_id {
                         if succeeded {
                             let _ = state.db.finish_task(
                                 &tid,
@@ -2703,7 +2826,7 @@ pub async fn cwmp_handler(
                                 "cwmp",
                                 &format!("ADD_OBJECT_STATUS_{}", status),
                                 &result,
-                                "",
+                                &fault_detail_with_task_context("", &sess),
                             );
                         }
                     }
@@ -2832,7 +2955,7 @@ pub async fn cwmp_handler(
             if let Some(sid) = existing_sid {
                 let sess_opt = state.sessions.lock().unwrap().get(&sid).cloned();
                 if let Some(sess) = sess_opt {
-                    if let Some(tid) = sess.active_task_id {
+                    if let Some(ref tid) = sess.active_task_id {
                         let _ = state.db.finish_task(&tid, "done", "Command accepted by CPE");
                     }
                 }
@@ -2852,7 +2975,7 @@ pub async fn cwmp_handler(
                         && sess.active_task_type.as_deref() == Some("get_params");
                     if is_optional_get_9005 {
                         mark_unsupported_subtrees(&state.db, &sess.device_id, &sess.active_task_paths);
-                        if let Some(tid) = sess.active_task_id {
+                        if let Some(ref tid) = sess.active_task_id {
                             let _ = state.db.finish_task(
                                 &tid,
                                 "done",
@@ -2907,12 +3030,31 @@ pub async fn cwmp_handler(
                             .collect();
                         invalid_names.sort();
                         invalid_names.dedup();
+                        let mut non_writable_names: Vec<String> = param_faults
+                            .iter()
+                            .filter(|pf| {
+                                let name = pf.name.trim();
+                                !name.is_empty()
+                                    && !name.ends_with('.')
+                                    && pf.code.trim() == "9008"
+                            })
+                            .map(|pf| pf.name.trim().to_string())
+                            .collect();
+                        non_writable_names.sort();
+                        non_writable_names.dedup();
+                        let previously_unsupported =
+                            get_unsupported_set_params(&state.db, &sess.device_id);
+                        let non_writable_all_known = !non_writable_names.is_empty()
+                            && non_writable_names
+                                .iter()
+                                .all(|name| set_param_is_unsupported(&previously_unsupported, name));
                         let other_faults: Vec<String> = param_faults
                             .iter()
                             .filter(|pf| {
                                 let name = pf.name.trim();
                                 !name.is_empty()
                                     && pf.code.trim() != "9005"
+                                    && pf.code.trim() != "9008"
                                     && !name.ends_with('.')
                             })
                             .map(|pf| format!("{} ({})", pf.name.trim(), pf.code.trim()))
@@ -2995,6 +3137,25 @@ pub async fn cwmp_handler(
                             }
                         }
 
+                        if !non_writable_names.is_empty() && !non_writable_all_known {
+                            let new_names: Vec<String> = non_writable_names
+                                .iter()
+                                .filter(|name| {
+                                    !set_param_is_unsupported(&previously_unsupported, name)
+                                })
+                                .cloned()
+                                .collect();
+                            mark_unsupported_set_params(
+                                &state.db,
+                                &sess.device_id,
+                                &new_names,
+                            );
+                            info!(
+                                "CWMP learn non-writable set params on {}: {:?}",
+                                sess.device_id, new_names
+                            );
+                        }
+
                         let mut remaining: Vec<serde_json::Value> = Vec::new();
                         if active_is_set && !failed_names.is_empty() {
                             if let Some(ref pl) = sess.active_task_payload {
@@ -3014,12 +3175,21 @@ pub async fn cwmp_handler(
                                 }
                             }
                         }
+                        let retry_scheduled = !remaining.is_empty()
+                            && remaining.len() < active_params.len()
+                            && isolation_enqueued == 0;
 
                         let mut result = format!("{}: {}", code, message);
                         if !invalid_names.is_empty() {
                             result.push_str(&format!(
                                 " (parameter tidak didukung: {})",
                                 invalid_names.join(", ")
+                            ));
+                        }
+                        if !non_writable_names.is_empty() {
+                            result.push_str(&format!(
+                                " (parameter non-writable: {})",
+                                non_writable_names.join(", ")
                             ));
                         }
                         if !other_faults.is_empty() {
@@ -3041,9 +3211,14 @@ pub async fn cwmp_handler(
                         // rejects e.g. X_ZTE-COM_WebUserInfo. still pollutes the fault list
                         // even though the ACS recovers in the same session.
                         let handled_unsupported =
-                            (!invalid_names.is_empty() && other_faults.is_empty())
-                                || isolation_enqueued > 0;
-                        if let Some(tid) = sess.active_task_id {
+                            (!invalid_names.is_empty()
+                                && other_faults.is_empty()
+                                && non_writable_names.is_empty())
+                                || isolation_enqueued > 0
+                                || (non_writable_all_known
+                                    && invalid_names.is_empty()
+                                    && other_faults.is_empty());
+                        if let Some(ref tid) = sess.active_task_id {
                             if isolation_enqueued > 0 || learned_single.is_some() || handled_unsupported {
                                 let _ = state
                                     .db
@@ -3068,19 +3243,72 @@ pub async fn cwmp_handler(
                             } else {
                                 message.clone()
                             };
+                            let mut fault_context = task_fault_context(&sess);
+                            if fault_context.is_none()
+                                && (!param_faults.is_empty()
+                                    || !invalid_names.is_empty()
+                                    || !remaining.is_empty())
+                            {
+                                fault_context = Some(serde_json::json!({}));
+                            }
+                            if let Some(obj) =
+                                fault_context.as_mut().and_then(|v| v.as_object_mut())
+                            {
+                                if !param_faults.is_empty() {
+                                    let device_faults: Vec<serde_json::Value> = param_faults
+                                        .iter()
+                                        .map(|pf| {
+                                            serde_json::json!({
+                                                "name": pf.name,
+                                                "code": pf.code,
+                                                "message": pf.message,
+                                            })
+                                        })
+                                        .collect();
+                                    obj.insert(
+                                        "device_faults".to_string(),
+                                        serde_json::json!(device_faults),
+                                    );
+                                }
+                                let mut learned_unsupported = invalid_names.clone();
+                                learned_unsupported.extend(non_writable_names.iter().cloned());
+                                learned_unsupported.sort();
+                                learned_unsupported.dedup();
+                                if !learned_unsupported.is_empty() {
+                                    obj.insert(
+                                        "learned_unsupported".to_string(),
+                                        serde_json::json!(learned_unsupported),
+                                    );
+                                }
+                                if !remaining.is_empty() {
+                                    let names: Vec<&str> = remaining
+                                        .iter()
+                                        .filter_map(|item| item["name"].as_str())
+                                        .collect();
+                                    obj.insert(
+                                        "remaining_params".to_string(),
+                                        serde_json::json!(names),
+                                    );
+                                }
+                                obj.insert(
+                                    "retry_scheduled".to_string(),
+                                    serde_json::json!(retry_scheduled),
+                                );
+                            }
+                            let fault_detail = match fault_context.as_ref() {
+                                Some(context) => append_fault_context(&body, context),
+                                None => body.clone(),
+                            };
                             let _ = state.db.record_fault(
                                 &sess.device_id,
                                 "cwmp",
                                 &code,
                                 &fault_message,
-                                &body,
+                                &fault_detail,
                             );
                         }
 
-                        if !remaining.is_empty()
-                            && remaining.len() < active_params.len()
-                            && isolation_enqueued == 0
-                        {
+                        if retry_scheduled {
                             let mut retry = sess
                                 .active_task_payload
                                 .clone()
@@ -3496,6 +3724,46 @@ fn extract_digest_field(header: &str, key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fault_context_masks_secrets_and_records_attempted_params() {
+        let sess = CwmpSession {
+            device_id: "dev-1".to_string(),
+            active_task_id: Some("task-1".to_string()),
+            active_task_type: Some("set_params".to_string()),
+            active_task_paths: Vec::new(),
+            active_task_payload: Some(serde_json::json!({
+                "params": [
+                    {
+                        "name": "InternetGatewayDevice.X_TDTC_UserInterface.X_TDTC_WebUserInfo.AdminName",
+                        "value": "admin",
+                        "type": "xsd:string"
+                    },
+                    {
+                        "name": "InternetGatewayDevice.X_TDTC_UserInterface.X_TDTC_WebUserInfo.AdminPassword",
+                        "value": "DNA@2025",
+                        "type": "xsd:string"
+                    }
+                ]
+            })),
+            data_model: "TR-098".to_string(),
+            vendor_profile: "generic".to_string(),
+            last_seen: Instant::now(),
+            peer_ip: None,
+        };
+
+        let context = task_fault_context(&sess).expect("set_params context");
+        let attempted = context["attempted_params"].as_array().unwrap();
+        assert_eq!(attempted.len(), 2);
+        assert_eq!(attempted[0]["value"], "admin");
+        assert_eq!(attempted[1]["value"], "***");
+        assert_eq!(context["task_id"], "task-1");
+
+        let detail = append_fault_context("<SOAP-ENV:Envelope/>", &context);
+        assert!(detail.starts_with("<SOAP-ENV:Envelope/>"));
+        assert!(detail.contains("rust-acs-context"));
+        assert!(!detail.contains("DNA@2025"));
+    }
 
     #[test]
     fn unsupported_set_param_matches_learned_parent_prefix() {

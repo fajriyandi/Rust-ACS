@@ -110,6 +110,9 @@ export function serializeStateToUrl() {
       path = '/faults';
       if (state.faultPage > 1) params.set('page', String(state.faultPage));
       break;
+    case 'resources':
+      path = '/resources';
+      break;
     case 'settings':
       path = '/settings';
       break;
