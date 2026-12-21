@@ -449,6 +449,14 @@ impl VendorEngine {
         )
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(0);
+        // Tenda HG10c/HG7 punya beberapa WLANConfiguration aktif (2.4G & 5G).
+        // Ambil nilai pertama saja membuat jumlah client di dashboard salah,
+        // jadi khusus Tenda jumlahkan TotalAssociations semua WLAN.
+        if is_tenda_vendor(oui, manufacturer, params) {
+            if let Some(total) = tenda_active_devices(params) {
+                active_devices = total;
+            }
+        }
         if active_devices == 0 {
             let mut macs = std::collections::HashSet::new();
             for (k, v) in params {
@@ -585,6 +593,135 @@ fn normalize_vendor_profile(mut profile: VendorProfile) -> Result<VendorProfile,
     profile.super_admin_user_paths = clean_list(profile.super_admin_user_paths);
     profile.super_admin_pass_paths = clean_list(profile.super_admin_pass_paths);
     Ok(profile)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn params(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn tenda_active_devices_sums_wlans_and_active_wired_hosts() {
+        let p = params(&[
+            ("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.TotalAssociations", "2"),
+            ("InternetGatewayDevice.LANDevice.1.WLANConfiguration.6.TotalAssociations", "16"),
+            (
+                "InternetGatewayDevice.LANDevice.1.WLANConfiguration.6.AssociatedDevice.1.AssociatedDeviceMACAddress",
+                "AA:BB:CC:DD:EE:01",
+            ),
+            ("InternetGatewayDevice.LANDevice.1.Hosts.Host.1.InterfaceType", "802.11"),
+            ("InternetGatewayDevice.LANDevice.1.Hosts.Host.1.Active", "1"),
+            ("InternetGatewayDevice.LANDevice.1.Hosts.Host.1.MACAddress", "AA:BB:CC:DD:EE:01"),
+            ("InternetGatewayDevice.LANDevice.1.Hosts.Host.2.InterfaceType", "Ethernet"),
+            ("InternetGatewayDevice.LANDevice.1.Hosts.Host.2.Active", "true"),
+            ("InternetGatewayDevice.LANDevice.1.Hosts.Host.2.MACAddress", "AA:BB:CC:DD:EE:02"),
+            ("InternetGatewayDevice.LANDevice.1.Hosts.Host.3.InterfaceType", "Ethernet"),
+            ("InternetGatewayDevice.LANDevice.1.Hosts.Host.3.Active", "0"),
+            ("InternetGatewayDevice.LANDevice.1.Hosts.Host.3.MACAddress", "AA:BB:CC:DD:EE:03"),
+        ]);
+        assert_eq!(tenda_active_devices(&p), Some(19));
+    }
+
+    #[test]
+    fn tenda_vendor_detection_from_oui_manufacturer_or_extension() {
+        let empty = HashMap::new();
+        assert!(is_tenda_vendor("809FE4", "", &empty));
+        assert!(is_tenda_vendor("", "TDTC", &empty));
+        assert!(!is_tenda_vendor("F4B5AA", "ZTE", &empty));
+    }
+}
+
+fn is_tenda_vendor(oui: &str, manufacturer: &str, params: &HashMap<String, String>) -> bool {
+    let oui_up = oui.trim().to_ascii_uppercase();
+    let man_up = manufacturer.trim().to_ascii_uppercase();
+    oui_up == "809FE4"
+        || man_up.contains("TDTC")
+        || man_up.contains("TENDA")
+        || params
+            .keys()
+            .any(|k| k.contains("X_TDTC_") || k.contains("X_TDTC-"))
+}
+
+fn tenda_active_devices(params: &HashMap<String, String>) -> Option<i64> {
+    let mut wlan_total = 0i64;
+    let mut has_wlan_total = false;
+    let mut associated_macs = std::collections::HashSet::new();
+    let mut host_fields: std::collections::HashMap<&str, std::collections::HashMap<&str, &str>> =
+        std::collections::HashMap::new();
+
+    for (k, v) in params {
+        if k.starts_with("InternetGatewayDevice.LANDevice.1.WLANConfiguration.") {
+            if k.ends_with(".TotalAssociations") {
+                if let Ok(n) = v.trim().parse::<i64>() {
+                    wlan_total += n;
+                    has_wlan_total = true;
+                }
+            }
+            if k.contains(".AssociatedDevice.") && k.ends_with("MACAddress") {
+                let mac = v.trim().to_ascii_uppercase();
+                if !mac.is_empty() {
+                    associated_macs.insert(mac);
+                }
+            }
+        }
+        if let Some(rest) = k.strip_prefix("InternetGatewayDevice.LANDevice.1.Hosts.Host.") {
+            if let Some((idx, field)) = rest.split_once('.') {
+                host_fields
+                    .entry(idx)
+                    .or_default()
+                    .insert(field, v.as_str());
+            }
+        }
+    }
+
+    if !has_wlan_total {
+        return None;
+    }
+
+    // Client kabel LAN tidak masuk AssociatedDevice/TotalAssociations WLAN.
+    // Hitung host Ethernet yang benar-benar ditandai aktif oleh ONT.
+    let mut wired_macs = std::collections::HashSet::new();
+    let mut wired_without_mac = 0i64;
+    for fields in host_fields.values() {
+        let active = matches!(
+            fields
+                .get("Active")
+                .map(|v| v.trim().to_ascii_lowercase())
+                .as_deref(),
+            Some("1") | Some("true") | Some("yes")
+        );
+        if !active {
+            continue;
+        }
+        let iface = fields
+            .get("InterfaceType")
+            .map(|v| v.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let is_wifi = iface.contains("802.11")
+            || iface.contains("wifi")
+            || iface.contains("wlan");
+        let is_wired = iface.contains("ether") || iface == "lan";
+        if is_wifi || !is_wired {
+            continue;
+        }
+        let mac = fields
+            .get("MACAddress")
+            .map(|v| v.trim().to_ascii_uppercase())
+            .unwrap_or_default();
+        if mac.is_empty() {
+            wired_without_mac += 1;
+        } else if !associated_macs.contains(&mac) {
+            wired_macs.insert(mac);
+        }
+    }
+
+    Some(wlan_total + wired_macs.len() as i64 + wired_without_mac)
 }
 
 /// Normalize optical RX/TX power across ZTE, Huawei, FiberHome, Nokia, CIOT, ZICG, RTEG units into dBm

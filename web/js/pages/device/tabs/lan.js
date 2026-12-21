@@ -1,10 +1,11 @@
 import { esc } from '../../../core/utils.js';
 import { t } from '../../../core/i18n.js';
 
-export function renderLanTab({ params, pmap, editCell }) {
+export function renderLanTab({ params, pmap, editCell, device = null }) {
   const lhBase = 'InternetGatewayDevice.LANDevice.1.LANHostConfigManagement';
   const ethMap = {};
   const hostMap = {};
+  const associatedMacs = new Set();
 
   params.forEach((param) => {
     const ethMatch = param.path.match(
@@ -21,10 +22,49 @@ export function renderLanTab({ params, pmap, editCell }) {
       hostMap[hostMatch[1]] = hostMap[hostMatch[1]] || { idx: hostMatch[1] };
       hostMap[hostMatch[1]][hostMatch[2]] = param.value;
     }
+
+    const assocMatch = param.path.match(
+      /WLANConfiguration\.\d+\.AssociatedDevice\.\d+\.(?:AssociatedDeviceMACAddress|AssociatedDeviceAuthenticaMACAddress|MACAddress)$/
+    );
+    if (assocMatch) {
+      const mac = String(param.value || '').trim().toUpperCase();
+      if (mac) associatedMacs.add(mac);
+    }
   });
 
   const ethernetPorts = Object.values(ethMap).sort((a, b) => a.idx - b.idx);
   const hosts = Object.values(hostMap);
+
+  const manufacturer = String(
+    device?.manufacturer || pmap['InternetGatewayDevice.DeviceInfo.Manufacturer'] || ''
+  ).toUpperCase();
+  const oui = String(
+    device?.oui || pmap['InternetGatewayDevice.DeviceInfo.ManufacturerOUI'] || ''
+  ).toUpperCase();
+  const isTenda = oui === '809FE4'
+    || manufacturer.includes('TDTC')
+    || manufacturer.includes('TENDA')
+    || params.some((p) => p.path.includes('X_TDTC_') || p.path.includes('X_TDTC-'));
+  // Firmware Tenda sering menandai Host.Active=1 untuk lease DHCP lama.
+  // Untuk Tenda, status host WiFi ikut daftar AssociatedDevice; host kabel
+  // Ethernet tetap memakai Host.Active karena tidak muncul di AssociatedDevice.
+  const useAssocStatus = isTenda && associatedMacs.size > 0;
+  const isWifiHost = (host) => {
+    const iface = String(host.InterfaceType || '').trim().toLowerCase();
+    const layer2 = String(host.Layer2Interface || '').trim().toLowerCase();
+    return iface.includes('802.11')
+      || iface.includes('wifi')
+      || iface.includes('wlan')
+      || layer2.includes('wlanconfiguration');
+  };
+  const isHostConnected = (host) => {
+    if (useAssocStatus && isWifiHost(host)) {
+      return associatedMacs.has(String(host.MACAddress || '').trim().toUpperCase());
+    }
+    const active = String(host.Active ?? '').trim().toLowerCase();
+    return active === '1' || active === 'true' || active === 'yes';
+  };
+  const connectedHosts = hosts.filter(isHostConnected).length;
 
   const hasValue = (value) => value !== undefined && value !== null && String(value).trim() !== '';
   const lanKeys = Object.keys(pmap)
@@ -133,19 +173,27 @@ export function renderLanTab({ params, pmap, editCell }) {
       <td class="mono">${esc(port.leaves.MACAddress || '-')}</td>
     </tr>`).join('');
 
-  const hostRows = hosts.map((host) => `
+  const hostRows = hosts.map((host) => {
+    const connected = isHostConnected(host);
+    const statusTag = useAssocStatus
+      ? (connected
+        ? `<span class="tag tag-on">${t('Terhubung')}</span>`
+        : `<span class="tag tag-warn">${t('Tidak terhubung')}</span>`)
+      : (connected
+        ? `<span class="tag tag-on">${t('Aktif')}</span>`
+        : `<span class="tag tag-warn">${esc(host.Active || '-')}</span>`);
+    return `
     <tr>
       <td class="mono">${esc(host.idx)}</td>
       <td><strong>${esc(host.HostName || '-')}</strong></td>
       <td class="mono">${esc(host.IPAddress || '-')}</td>
       <td class="mono">${esc(host.MACAddress || '-')}</td>
       <td>
-        ${host.Active === '1' || host.Active === 'true'
-          ? `<span class="tag tag-on">${t('Aktif')}</span>`
-          : `<span class="tag tag-warn">${esc(host.Active || '-')}</span>`}
+        ${statusTag}
         <small class="mono muted">${esc(host.InterfaceType || '')}</small>
       </td>
-    </tr>`).join('');
+    </tr>`;
+  }).join('');
 
   return `
     <h4 class="mb-10">${t('Konfigurasi IP LAN & DHCP server')}</h4>
@@ -195,7 +243,10 @@ export function renderLanTab({ params, pmap, editCell }) {
       </table>
     </div>
 
-    <h4 class="mb-10">${t('Client / host terhubung ({count})', { count: hosts.length })}</h4>
+    <h4 class="mb-10">${t('Client / host terhubung ({count})', { count: useAssocStatus ? connectedHosts : hosts.length })}</h4>
+    ${useAssocStatus
+      ? `<p class="muted mb-10">${t('Daftar lease DHCP: {total} host. Status terhubung mengikuti client WiFi aktif (AssociatedDevice).', { total: hosts.length })}</p>`
+      : ''}
     <div class="table-wrap">
       <table>
         <thead>

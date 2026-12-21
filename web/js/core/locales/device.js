@@ -240,6 +240,10 @@ export const en = {
   'Tasks': 'Tasks',
   'TeleCom Enable (CT-COM)': 'TeleCom Enable (CT-COM)',
   'Temperature': 'Temperature',
+  'Terhubung': 'Connected',
+  'Tidak terhubung': 'Not connected',
+  'Daftar lease DHCP: {total} host. Status terhubung mengikuti client WiFi aktif (AssociatedDevice).':
+    'DHCP lease list: {total} hosts. Connection status follows active WiFi clients (AssociatedDevice).',
   'Terapkan & Summon': 'Apply & Summon',
   'Terapkan ke ONT & Summon': 'Apply to ONT & Summon',
   'Tidak ada perangkat WiFi terhubung saat ini.': 'No WiFi devices connected right now.',
