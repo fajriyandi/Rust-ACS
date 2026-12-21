@@ -2101,6 +2101,43 @@ impl Db {
         Ok(map)
     }
 
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
+        let conn = self.conn();
+        Ok(conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![key],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?)
+    }
+
+    pub fn get_settings(&self, keys: &[&str]) -> Result<HashMap<String, String>> {
+        let mut map = HashMap::new();
+        if keys.is_empty() {
+            return Ok(map);
+        }
+        let conn = self.conn();
+        let placeholders = std::iter::repeat("?")
+            .take(keys.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!("SELECT key, value FROM settings WHERE key IN ({placeholders})");
+        let mut stmt = conn.prepare(&sql)?;
+        let values: Vec<SqlValue> = keys
+            .iter()
+            .map(|k| SqlValue::Text((*k).to_string()))
+            .collect();
+        let rows = stmt.query_map(params_from_iter(values.iter()), |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for r in rows {
+            let (k, v) = r?;
+            map.insert(k, v);
+        }
+        Ok(map)
+    }
+
     pub fn save_settings(&self, items: &HashMap<String, String>) -> Result<()> {
         let conn = self.conn();
         let mut stmt = conn.prepare(

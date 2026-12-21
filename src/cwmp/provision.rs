@@ -529,8 +529,10 @@ pub fn run_inform_presets(
                 .get(&last_key)
                 .and_then(|v| v.parse::<i64>().ok())
                 .or_else(|| {
-                    settings
-                        .get(&last_key)
+                    ctx.db
+                        .get_setting(&last_key)
+                        .ok()
+                        .flatten()
                         .and_then(|v| v.trim().parse::<i64>().ok())
                 });
             if let Some(last) = last {

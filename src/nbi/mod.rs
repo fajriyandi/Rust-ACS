@@ -102,7 +102,10 @@ async fn require_nbi_auth(
     req: Request,
     next: Next,
 ) -> impl IntoResponse {
-    let settings = st.db.get_all_settings().unwrap_or_default();
+    let settings = st
+        .db
+        .get_settings(&["nbi_auth_enabled", "nbi_auth_user", "nbi_auth_pass"])
+        .unwrap_or_default();
     let enabled = settings
         .get("nbi_auth_enabled")
         .map(|v| v == "true")

@@ -315,9 +315,9 @@ fn unsupported_key(device_id: &str) -> String {
 
 pub fn get_unsupported_subtrees(db: &Db, device_id: &str) -> std::collections::HashSet<String> {
     let key = unsupported_key(device_id);
-    db.get_all_settings()
+    db.get_setting(&key)
         .ok()
-        .and_then(|m| m.get(&key).cloned())
+        .flatten()
         .unwrap_or_default()
         .split('|')
         .map(|s| s.trim().to_string())
@@ -633,9 +633,9 @@ fn append_inform_event_history(db: &Db, device_id: &str, events: &[String]) {
     }
     let key = format!("inform_event_history::{}", device_id);
     let mut history: Vec<serde_json::Value> = db
-        .get_all_settings()
+        .get_setting(&key)
         .ok()
-        .and_then(|m| m.get(&key).cloned())
+        .flatten()
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default();
@@ -697,9 +697,9 @@ fn save_parameter_attributes(
     }
     let key = param_attributes_key(device_id);
     let mut existing: serde_json::Map<String, serde_json::Value> = db
-        .get_all_settings()
+        .get_setting(&key)
         .ok()
-        .and_then(|m| m.get(&key).cloned())
+        .flatten()
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();
@@ -807,9 +807,9 @@ pub fn get_unsupported_set_params(
     device_id: &str,
 ) -> std::collections::HashSet<String> {
     let key = unsupported_params_key(device_id);
-    db.get_all_settings()
+    db.get_setting(&key)
         .ok()
-        .and_then(|m| m.get(&key).cloned())
+        .flatten()
         .unwrap_or_default()
         .split('|')
         .map(|s| s.trim().to_string())
@@ -1419,7 +1419,43 @@ pub async fn cwmp_handler(
 ) -> impl IntoResponse {
     state.cleanup_sessions();
     let peer_ip = peer.ip();
-    let settings = state.db.get_all_settings().unwrap_or_default();
+    const HOT_SETTING_KEYS: &[&str] = &[
+        "cwmp_auth_enabled",
+        "cwmp_auth_user",
+        "cwmp_auth_pass",
+        "cwmp_rate_limit_per_device_per_min",
+        "auto_cr_sync_enabled",
+        "cr_username",
+        "cr_password",
+        "periodic_inform_interval",
+        "bulk_acs_url_enabled",
+        "bulk_acs_url_auto",
+        "bulk_acs_url",
+        "bulk_acs_user",
+        "bulk_acs_pass",
+        "bulk_superuser_enabled",
+        "bulk_superuser_auto",
+        "bulk_superuser_user",
+        "bulk_superuser_pass",
+        "bulk_user_enabled",
+        "bulk_user_auto",
+        "bulk_user_user",
+        "bulk_user_pass",
+        "bulk_wan_user_enabled",
+        "bulk_wan_user_auto",
+        "bulk_wan_user_user",
+        "bulk_wan_user_pass",
+        "auto_ntp_enabled",
+        "auto_ntp_server",
+        "auto_refresh_enabled",
+        "auto_refresh_modules",
+        "provision_cooldown_seconds",
+        "provision_dns_servers",
+    ];
+    let settings = state
+        .db
+        .get_settings(HOT_SETTING_KEYS)
+        .unwrap_or_default();
     let cwmp_auth_enabled = settings
         .get("cwmp_auth_enabled")
         .map(|v| v == "true")
@@ -1671,7 +1707,6 @@ pub async fn cwmp_handler(
             );
 
             // Auto-provision ConnectionRequest credentials & PeriodicInformInterval (configurable without scripts)
-            let settings = state.db.get_all_settings().unwrap_or_default();
             let auto_cr_sync = settings.get("auto_cr_sync_enabled").map(|v| v != "false").unwrap_or(true);
             let cr_user = settings.get("cr_username").filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| "acs".into());
             let cr_pass = settings.get("cr_password").filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| "acs123".into());

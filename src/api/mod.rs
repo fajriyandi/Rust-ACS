@@ -301,8 +301,13 @@ async fn require_admin_auth(
         && !path.starts_with("/api/auth/");
 
     if is_protected_api {
-        let s = st.db.get_all_settings().unwrap_or_default();
-        let auth_enabled = s.get("auth_enabled").map(|v| v == "true").unwrap_or(false);
+        let auth_enabled = st
+            .db
+            .get_setting("auth_enabled")
+            .ok()
+            .flatten()
+            .map(|v| v == "true")
+            .unwrap_or(false);
         if auth_enabled {
             let session = extract_auth_cookie(req.headers())
                 .and_then(|tok| st.auth_tokens.lock().unwrap().get(&tok).cloned());
@@ -732,17 +737,22 @@ async fn get_device_detail(
         let tasks = db.list_tasks(Some(&device_id)).unwrap_or_default();
         let thresholds = db.get_rx_thresholds().unwrap_or_default();
         let profile = vendor.profile_for_device(&dev.oui, &dev.manufacturer, &dev.model_name);
-        let settings = db.get_all_settings().unwrap_or_default();
+        let attr_key = format!("param_attributes::{}", device_id);
+        let rpc_key = format!("rpc_methods::{}", device_id);
+        let history_key = format!("inform_event_history::{}", device_id);
+        let settings = db
+            .get_settings(&[attr_key.as_str(), rpc_key.as_str(), history_key.as_str()])
+            .unwrap_or_default();
         let parameter_attributes = settings
-            .get(&format!("param_attributes::{}", device_id))
+            .get(&attr_key)
             .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
             .unwrap_or_else(|| serde_json::json!({}));
         let rpc_methods = settings
-            .get(&format!("rpc_methods::{}", device_id))
+            .get(&rpc_key)
             .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
             .unwrap_or_else(|| serde_json::json!([]));
         let inform_event_history = settings
-            .get(&format!("inform_event_history::{}", device_id))
+            .get(&history_key)
             .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
             .unwrap_or_else(|| serde_json::json!([]));
         let cwmp_requests = db.list_cwmp_requests(&device_id).unwrap_or_default();
@@ -2151,9 +2161,9 @@ fn resolve_cwmp_public_base(
     }
     if let Some(base) = st
         .db
-        .get_all_settings()
+        .get_setting("acs_public_url")
         .ok()
-        .and_then(|s| s.get("acs_public_url").cloned())
+        .flatten()
         .map(|s| s.trim().trim_end_matches('/').to_string())
         .filter(|s| !s.is_empty())
     {
@@ -2469,13 +2479,18 @@ async fn get_device_attributes(
             Json(serde_json::json!({ "ok": false, "error": "Device not found" })),
         );
     }
-    let settings = st.db.get_all_settings().unwrap_or_default();
+    let attr_key = format!("param_attributes::{}", id);
+    let rpc_key = format!("rpc_methods::{}", id);
+    let settings = st
+        .db
+        .get_settings(&[attr_key.as_str(), rpc_key.as_str()])
+        .unwrap_or_default();
     let attributes = settings
-        .get(&format!("param_attributes::{}", id))
+        .get(&attr_key)
         .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
         .unwrap_or_else(|| serde_json::json!({}));
     let rpc_methods = settings
-        .get(&format!("rpc_methods::{}", id))
+        .get(&rpc_key)
         .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
         .unwrap_or_else(|| serde_json::json!([]));
     (
@@ -4066,7 +4081,10 @@ fn extract_auth_cookie(headers: &HeaderMap) -> Option<String> {
 }
 
 async fn get_branding(State(st): State<ApiState>) -> impl IntoResponse {
-    let s = st.db.get_all_settings().unwrap_or_default();
+    let s = st
+        .db
+        .get_settings(&["brand_name", "brand_subtitle", "timezone"])
+        .unwrap_or_default();
     Json(serde_json::json!({
         "brand_name": s.get("brand_name").cloned().unwrap_or_else(|| "Rust-ACS".into()),
         "brand_subtitle": s.get("brand_subtitle").cloned().unwrap_or_default(),
@@ -4075,8 +4093,13 @@ async fn get_branding(State(st): State<ApiState>) -> impl IntoResponse {
 }
 
 fn current_actor(st: &ApiState, headers: &HeaderMap) -> Option<AuthSession> {
-    let s = st.db.get_all_settings().unwrap_or_default();
-    let enabled = s.get("auth_enabled").map(|v| v == "true").unwrap_or(false);
+    let enabled = st
+        .db
+        .get_setting("auth_enabled")
+        .ok()
+        .flatten()
+        .map(|v| v == "true")
+        .unwrap_or(false);
     if !enabled {
         return Some(AuthSession {
             username: "admin".to_string(),
@@ -4333,8 +4356,13 @@ async fn delete_user(
 }
 
 async fn auth_me(State(st): State<ApiState>, headers: HeaderMap) -> impl IntoResponse {
-    let s = st.db.get_all_settings().unwrap_or_default();
-    let enabled = s.get("auth_enabled").map(|v| v == "true").unwrap_or(false);
+    let enabled = st
+        .db
+        .get_setting("auth_enabled")
+        .ok()
+        .flatten()
+        .map(|v| v == "true")
+        .unwrap_or(false);
     if !enabled {
         return Json(serde_json::json!({
             "authenticated": true,
