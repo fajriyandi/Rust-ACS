@@ -118,6 +118,14 @@ function renderCards(devices, thresholds) {
               data-label="${esc(device.pppoe_username || device.serial_number || device.id)}">
               ${icon('tag', 'icon-sm')} ${t('Tambah tag')}
             </button>
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm btn-danger-ghost"
+              data-action="delete-device"
+              data-id="${esc(device.id)}"
+              data-label="${esc(device.pppoe_username || device.serial_number || device.id)}">
+              ${icon('trash', 'icon-sm')} ${t('Hapus')}
+            </button>
           </div>
         </article>`).join('')}
     </div>`;
@@ -279,7 +287,7 @@ export async function renderDevices(view, context = {}) {
             id="devSearchInput"
             class="input-search"
             type="search"
-            placeholder="${t('Cari SN, model, PPPoE, SSID, IP...')}"
+            placeholder="${t('Cari SN, model, PPPoE, SSID, IP, tag...')}"
             aria-label="${t('Cari perangkat')}"
             value="${esc(state.devSearch)}"
             data-input="search-devices">

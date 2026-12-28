@@ -23,7 +23,7 @@ export const en = {
   'Bootstrap awal': 'Initial bootstrap',
   'Builder preset': 'Preset builder',
   'Cakupan sinkronisasi': 'Sync scope',
-  'Cari SN, model, PPPoE, SSID, IP...': 'Search SN, model, PPPoE, SSID, IP...',
+  'Cari SN, model, PPPoE, SSID, IP, tag...': 'Search SN, model, PPPoE, SSID, IP, tag...',
   'Cari nama {label}...': 'Search {label} name...',
   'Cari perangkat': 'Search devices',
   'Cari {label}': 'Search {label}',

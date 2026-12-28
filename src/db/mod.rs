@@ -1075,11 +1075,16 @@ impl Db {
                 "ip_address",
                 "vendor_profile",
             ];
-            let mut parts = Vec::with_capacity(columns.len());
+            let mut parts = Vec::with_capacity(columns.len() + 1);
             for col in columns {
                 values.push(SqlValue::Text(pat.clone()));
                 parts.push(format!("lower({col}) LIKE ?"));
             }
+            values.push(SqlValue::Text(pat.clone()));
+            parts.push(
+                "EXISTS (SELECT 1 FROM json_each(devices.tags) WHERE lower(CAST(json_each.value AS TEXT)) LIKE ?)"
+                    .to_string(),
+            );
             clauses.push(format!("({})", parts.join(" OR ")));
         }
 
@@ -3137,6 +3142,47 @@ mod tests {
         assert_eq!(total, 2);
         assert_eq!(rest.len(), 1);
         assert_eq!(rest[0].id, "dev-a");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn device_list_search_matches_tags() {
+        let path = std::env::temp_dir().join(format!(
+            "rust-acs-tag-search-test-{}-{}.db",
+            std::process::id(),
+            now_rfc3339().replace(':', "-")
+        ));
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        let mut tagged = sample_device("dev-tagged");
+        tagged.serial_number = "SN001".into();
+        tagged.tags = vec!["Pelanggan VIP".into(), "Prioritas".into()];
+        let mut untagged = sample_device("dev-untagged");
+        untagged.serial_number = "SN002".into();
+        db.upsert_device_inform(&tagged, &HashMap::new()).unwrap();
+        db.upsert_device_inform(&untagged, &HashMap::new()).unwrap();
+
+        let query = DeviceListQuery {
+            q: Some("vip".into()),
+            ..Default::default()
+        };
+        let page = db.list_devices_page(&query).unwrap();
+        assert_eq!(page.page.total, 1);
+        assert_eq!(page.page.items[0].id, "dev-tagged");
+
+        let query = DeviceListQuery {
+            q: Some("prioritas".into()),
+            ..Default::default()
+        };
+        let page = db.list_devices_page(&query).unwrap();
+        assert_eq!(page.page.total, 1);
+        assert_eq!(page.page.items[0].id, "dev-tagged");
+
+        let query = DeviceListQuery {
+            q: Some("tidak-ada".into()),
+            ..Default::default()
+        };
+        let page = db.list_devices_page(&query).unwrap();
+        assert_eq!(page.page.total, 0);
         let _ = std::fs::remove_file(path);
     }
 
